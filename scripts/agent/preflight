@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+paths_file="$(mktemp)"
+trap 'rm -f "$paths_file"' EXIT
+
+if [[ "$#" -gt 0 ]]; then
+  printf '%s\n' "$@" > "$paths_file"
+else
+  {
+    git diff --name-only HEAD
+    git ls-files --others --exclude-standard
+  } | sort -u > "$paths_file"
+fi
+
+if [[ ! -s "$paths_file" ]]; then
+  printf '.\n' > "$paths_file"
+fi
+
+resolve_dir() {
+  local target="$1"
+  if [[ -d "$target" ]]; then
+    (cd "$target" && pwd)
+  elif [[ -e "$target" ]]; then
+    (cd "$(dirname "$target")" && pwd)
+  else
+    local parent
+    parent="$(dirname "$target")"
+    if [[ -d "$parent" ]]; then
+      (cd "$parent" && pwd)
+    else
+      printf '%s\n' "$ROOT"
+    fi
+  fi
+}
+
+print_command_once() {
+  local command="$1"
+  if ! grep -Fxq "$command" "$commands_file"; then
+    printf '%s\n' "$command" >> "$commands_file"
+  fi
+}
+
+commands_file="$(mktemp)"
+trap 'rm -f "$paths_file" "$commands_file"' EXIT
+
+printf '== Git status ==\n'
+git status --short
+printf '\n'
+
+printf '== Targets ==\n'
+cat "$paths_file"
+printf '\n'
+
+printf '== Instruction files, nearest first ==\n'
+if [[ -f "$ROOT/AGENTS.local.md" ]]; then
+  printf 'AGENTS.local.md (maintainer-only, read when present)\n'
+fi
+while IFS= read -r target; do
+  dir="$(resolve_dir "$target")"
+  while [[ "$dir" == "$ROOT"* ]]; do
+    if [[ -f "$dir/AGENTS.md" ]]; then
+      file="${dir#$ROOT/}/AGENTS.md"
+      [[ "$dir" == "$ROOT" ]] && file="AGENTS.md"
+      printf '%s\n' "$file"
+    fi
+    [[ "$dir" == "$ROOT" ]] && break
+    dir="$(dirname "$dir")"
+  done
+done < "$paths_file" | awk '!seen[$0]++'
+printf '\n'
+
+while IFS= read -r path; do
+  case "$path" in
+    apps/desktop|apps/desktop/*)
+      print_command_once "pnpm --filter supadrive-desktop typecheck"
+      print_command_once "pnpm --filter supadrive-desktop test"
+      ;;
+    apps/api|apps/api/*)
+      print_command_once "pnpm --filter @supadrive/api typecheck"
+      print_command_once "pnpm --filter @supadrive/api test"
+      ;;
+    apps/landing|apps/landing/*)
+      print_command_once "pnpm --filter @supadrive/landing lint"
+      print_command_once "pnpm --filter @supadrive/landing typecheck"
+      ;;
+    packages/ui|packages/ui/*)
+      print_command_once "pnpm --filter @supadrive/ui typecheck"
+      ;;
+    packages/*|pnpm-lock.yaml|pnpm-workspace.yaml|package.json)
+      print_command_once "pnpm typecheck"
+      print_command_once "pnpm test"
+      ;;
+    runtime|runtime/*)
+      print_command_once "go -C runtime test ./..."
+      ;;
+    apps/macos|apps/macos/*|scripts/check_fskit_sdk.sh)
+      print_command_once "./scripts/check_fskit_sdk.sh"
+      ;;
+    scripts|scripts/*)
+      print_command_once "bash -n changed shell scripts"
+      ;;
+  esac
+done < "$paths_file"
+
+printf '== Suggested checks ==\n'
+if [[ -s "$commands_file" ]]; then
+  cat "$commands_file"
+else
+  printf 'No code checks selected for these paths.\n'
+fi
+printf './scripts/agent/forbid-patterns\n'
+printf './scripts/agent/scan-secrets --staged\n'
+printf './scripts/agent/verify --changed\n'

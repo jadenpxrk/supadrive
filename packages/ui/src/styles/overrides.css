@@ -1,0 +1,151 @@
+/**
+ * Rules in a layer that WINS over StyleX. Every one of these overrides a
+ * declaration the component makes about itself, from a condition StyleX cannot
+ * express — almost always `:has()`, or a third-party stylesheet that is not
+ * layered at all.
+ *
+ * Adding to this file means "StyleX cannot see this state". If the state is
+ * reachable from React (Base UI state, context, a StyleX marker), style it in
+ * the component instead.
+ */
+@layer sds.override {
+  [data-slot="button-group"] > [data-slot="select-trigger"] {
+    width: fit-content;
+  }
+
+  :is([data-slot="table-head"], [data-slot="table-cell"]):has([role="checkbox"]) {
+    padding-inline-end: 0;
+  }
+
+  :is([data-slot="table-head"], [data-slot="table-cell"]) > [role="checkbox"] {
+    transform: translateY(2px);
+  }
+
+  [data-slot="item"]:has([data-slot="item-description"]) [data-slot="item-media"] {
+    align-self: flex-start;
+  }
+
+  [data-slot="dialog-content"]:not(:has([data-slot="dialog-panel"])) [data-slot="dialog-header"] {
+    padding-bottom: 0.75rem;
+  }
+
+  [data-slot="dialog-content"]:not(:has([data-slot="dialog-panel"])) [data-slot="dialog-footer"] {
+    padding-top: 0.5rem;
+  }
+
+  [data-slot="sheet-popup"]:has([data-slot="sheet-panel"]) [data-slot="sheet-header"] {
+    padding-bottom: 0.5rem;
+  }
+
+  [data-slot="drawer-popup"]:has([data-slot="drawer-panel"]) [data-slot="drawer-header"] {
+    padding-bottom: 0.5rem;
+  }
+
+  [data-slot="drawer-popup"]:has([data-slot="drawer-panel"])
+    [data-slot="drawer-footer"][data-variant="bare"] {
+    padding-top: 0.5rem;
+  }
+
+  [data-slot="drawer-popup"]:has([data-slot="drawer-header"]) [data-slot="drawer-panel"] {
+    padding-top: 0.25rem;
+  }
+
+  [data-slot="drawer-popup"]:has([data-slot="drawer-footer"][data-variant="bare"])
+    [data-slot="drawer-panel"] {
+    padding-bottom: 0.25rem;
+  }
+
+  [data-slot="drawer-popup"][data-position="top"]:not([data-variant="straight"])
+    [data-slot="drawer-footer"] {
+    border-end-start-radius: calc(1rem - 1px);
+    border-end-end-radius: calc(1rem - 1px);
+  }
+
+  [data-slot="drawer-popup"][data-position="left"]:not([data-variant="straight"])
+    [data-slot="drawer-footer"] {
+    border-end-end-radius: calc(1rem - 1px);
+  }
+
+  [data-slot="drawer-popup"][data-position="right"]:not([data-variant="straight"])
+    [data-slot="drawer-footer"] {
+    border-end-start-radius: calc(1rem - 1px);
+  }
+
+  [data-slot="otp-field"]:has(:disabled) {
+    opacity: 0.64;
+  }
+
+  [data-slot="otp-field"]:has(:disabled) [data-slot="otp-field-input"],
+  [data-slot="otp-field"]:has(:disabled) [data-slot="otp-field-input"]::before {
+    box-shadow: none;
+  }
+
+  /* Spotlight drives its own active row through an attribute, not Combobox state. */
+  [data-slot="command-item"][data-command-active="true"] {
+    background-color: rgb(var(--tint-secondary));
+    color: rgb(var(--text-primary));
+  }
+
+  [data-slot="command-item"]:has([data-slot="command-shortcut"]) [data-slot="command-check"] {
+    display: none;
+  }
+
+  /* Base UI sets this on the group, not on a part we render. */
+  [data-slot="number-field-group"][data-disabled] {
+    pointer-events: none;
+    opacity: 0.64;
+  }
+
+  [data-slot="input-group"][data-disabled="true"] [data-slot="input-group-addon"] {
+    opacity: 0.5;
+  }
+
+  /*
+   * Two-line space rows are authored by the app as a child slot. StyleX cannot
+   * `:has()` that descendant, so the taller control height lives here.
+   */
+  [data-slot="sidebar-menu-button"]:has([data-slot="sidebar-menu-button-two-line-content"]) {
+    height: var(--sidebar-menu-button-two-line-height);
+    padding-block: var(--sidebar-button-y-padding-two-line);
+  }
+
+  /* A `Kbd` rendered inside an addon is the consumer's child element. */
+  [data-slot="input-group-addon"] > kbd {
+    border-radius: calc(0.375rem - 5px);
+  }
+
+  /*
+   * react-day-picker owns the `<td>`, so the first/last cell rounding cannot be
+   * expressed on the button we render.
+   */
+  [data-slot="calendar"] td:last-child[data-selected="true"] button {
+    border-radius: 0.5rem;
+  }
+
+  [data-slot="calendar"]:not([data-week-number]) td:first-child[data-selected="true"] button,
+  [data-slot="calendar"][data-week-number] td:nth-child(2)[data-selected="true"] button {
+    border-radius: 0.5rem;
+  }
+
+  /*
+   * Sonner injects its own *unlayered* stylesheet, which outranks every layered
+   * rule. `!important` is the only way for the design system to win.
+   */
+  [data-sonner-toast] {
+    border: 0 !important;
+    background: transparent !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    outline: none !important;
+  }
+
+  [data-sonner-toast] :is([data-content], [data-title]) {
+    margin: 0 !important;
+    display: block !important;
+    padding: 0 !important;
+  }
+
+  [data-sonner-toast] [data-icon] {
+    display: none !important;
+  }
+}

@@ -1,0 +1,539 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		044300D8F707E67D35240ABC /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8718180562B2F8E8545061A7 /* AppModel.swift */; };
+		0CBA2204E47D2763FE23CE06 /* BrowserListRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCAB773944C8A90317E41B44 /* BrowserListRow.swift */; };
+		0DA9FECDC7837715845901FC /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F3D18568D660B03E1B82989 /* APIClient.swift */; };
+		11856EEBFE9E08E09F099DC1 /* BrowserSyncStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B717D2473907F72E0AE62C85 /* BrowserSyncStatusView.swift */; };
+		152639652752C8F8ABB3A900 /* BrowserGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98326FC2466D57F9853C616D /* BrowserGridView.swift */; };
+		1805664D5C5303FE993194B7 /* RenameItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 199F07B278BEA46F48D37579 /* RenameItemSheet.swift */; };
+		1BE32E7F7B5980A61519FA5A /* BrowserPresentedError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6AE22336872703F3DF49EC0 /* BrowserPresentedError.swift */; };
+		1E737D4606223A26328D985B /* SecureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7E20DBE57FC0D29AB2D5377 /* SecureStore.swift */; };
+		278D0EE59534492682A15303 /* SupadriveButtonStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4857784720B0BB2FA290BE43 /* SupadriveButtonStyle.swift */; };
+		2ADB30FCD29E5D50EEA16423 /* SupadriveMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47B000000E730781BD3963DE /* SupadriveMark.swift */; };
+		2E04FF0DCAD92C9AE24E7522 /* BrowserItemActionsMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14FB12F02C501D8DBE69491A /* BrowserItemActionsMenu.swift */; };
+		2ED8168245C3695FC0EFB691 /* SettingsRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01B38F3CF28C792FA23D3E0 /* SettingsRow.swift */; };
+		31156E16BBCFBDAB9A96A999 /* AccountSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECCFB05742D750E8D8388960 /* AccountSettingsView.swift */; };
+		31BED988FAECEE5B746D8734 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6127C30780D913AEEAFC7C3F /* Models.swift */; };
+		3F747EE38C77FB752B8EE623 /* SpaceTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 198EEE5EFA08EEAD789A8C88 /* SpaceTile.swift */; };
+		4AB87352A52078D9450E48C9 /* LoadingOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0608A351B49CC4B343AC0303 /* LoadingOverlay.swift */; };
+		4C44B221E9D52BBE28E75CEE /* BrowserThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61241E9930059C5B4A7C6122 /* BrowserThumbnail.swift */; };
+		52CDABADB6A0549918B2D232 /* MoveItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C883E8782857D934FBEB1AD /* MoveItemSheet.swift */; };
+		585FB8FC86A0DFBBCDA3F9B5 /* StreamPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87D932959869FCDF30A77AF7 /* StreamPreview.swift */; };
+		5EFD87817180403BE3DCF119 /* ShareFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 204600ABAD3E5DB34111BA17 /* ShareFolderSheet.swift */; };
+		60AD3C9EFEC9EF272765A912 /* BrowserEmptyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B652AAE98B8BEB06AF2B3D1B /* BrowserEmptyView.swift */; };
+		6769E5AE791DE8505D05F345 /* NewSpaceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35EF8CB98BAFA97F229151C0 /* NewSpaceSheet.swift */; };
+		7197EEE0EFC3A628A55473DF /* RangePlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73F093EEFB72916E89C1B510 /* RangePlanner.swift */; };
+		729060684AFAAD383C926789 /* AccountName.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D50FD55230D51D80137AC1 /* AccountName.swift */; };
+		77094F49E32403E513443216 /* SupadriveMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89BB5F45A812FD45F07C7584 /* SupadriveMobileApp.swift */; };
+		7D9B742A1D1F01FEB2B43CEE /* BrowserItemMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00F473B4143C1171596052DF /* BrowserItemMetadata.swift */; };
+		8049EE7F151FADC26C4FE16F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1EAB1A9A4F0369A4B64E403E /* Assets.xcassets */; };
+		8F63621CE435ABDBDA5A4462 /* SupadriveDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1029DDE3CDC07A6129EE4DCB /* SupadriveDesign.swift */; };
+		9AAB33799DE1C2C819CF17E9 /* ManifestRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 615F2C0642646A7594927110 /* ManifestRepository.swift */; };
+		9D64E689556261748D2512CF /* LoginStatusMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9F898BEA74094B3E663341C /* LoginStatusMessage.swift */; };
+		A3B8AAAF44EB3C9C92CD978E /* Materializer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9782BB54110E15B7A35FE10B /* Materializer.swift */; };
+		A46C090889AEE8892856A930 /* SpaceBrowserFolderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E4C7BC3DB3AD205CCE6877E /* SpaceBrowserFolderView.swift */; };
+		A565FF91EED33964D8819B5C /* SpaceRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 262594ABC0EBAB766F261BF9 /* SpaceRow.swift */; };
+		A6D46BC4E03B4D477407DE0C /* SpacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 122F2F933699C079C4670D79 /* SpacesView.swift */; };
+		A78274EB9A17AA0351B6EFA0 /* ItemMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = D54D76DFD8785375A61E7213 /* ItemMetadata.swift */; };
+		AD1ACFF3235DB5DA64FD1C42 /* NamespaceTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 594CCA5A9C5162B512637722 /* NamespaceTree.swift */; };
+		B43C99906774F0A1F499A0D6 /* FileRangeReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D51492717E9C776C67F9C0B9 /* FileRangeReader.swift */; };
+		B57B7F7978900178E8D0351F /* BrowserLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77A2F2AC8130D4E3D863530F /* BrowserLayout.swift */; };
+		B990E7A98C73253B1176EE5F /* CreateFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4641A780473420C0650DB0F /* CreateFolderSheet.swift */; };
+		BAC4B97491924EF3A44F5FCE /* BrowserListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3B058B9A3670C8D4D3BD4AA /* BrowserListView.swift */; };
+		BCE658668E0307133C72D139 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59199B956F03D69E86C23AD0 /* ContentView.swift */; };
+		C6603EF4F8189BEFF6E88214 /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CA7EA2C8AD587F1B4A8384F /* LoginView.swift */; };
+		CB87CCED2FAD408A4BEA3D27 /* SpaceTrashView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82F3A4EB09A2A80B69396B63 /* SpaceTrashView.swift */; };
+		CD5E372E83062D23CCDF8A17 /* SpaceBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8B6D7419C45B71FB6BB291C /* SpaceBrowserView.swift */; };
+		D0023CC2596F069514C63D36 /* SupadriveFieldBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9AFAEEBB7AFE04B8D3343C6 /* SupadriveFieldBackground.swift */; };
+		D0C2DBC7E17BD6143B4B0C09 /* BrowserGridItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40D35EDEF62D92AB0F4E2EDE /* BrowserGridItem.swift */; };
+		DB93D94BFF7BAFF2740C4F53 /* SettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72A1A2A3F7B69C1CA4867AF3 /* SettingsSection.swift */; };
+		E0557EE00B680E788D6801CD /* LoginHeading.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8442360544F1050CD066F9B6 /* LoginHeading.swift */; };
+		ECAA94E0F8765BEB17DBA30A /* FileThumbnailCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC4CE66DD2459721F2B990C3 /* FileThumbnailCache.swift */; };
+		EF9FBC177EBE7766794004F0 /* SpaceBrowserModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C920F30EB56571139C14A169 /* SpaceBrowserModel.swift */; };
+		EFB295EF233440315D8BDF57 /* BrowserTransferState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF1DEC72F03736D1CA12D0DF /* BrowserTransferState.swift */; };
+		F32BEAC281BB019960A84EE4 /* VerificationCodeField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62AA6FDEC358036CA71BDA91 /* VerificationCodeField.swift */; };
+		F9EFE1BD4E7E1FE5C911C79C /* BrowserFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D1B2960B2799242D517AC21 /* BrowserFolder.swift */; };
+		FF320835E70DE81DA6934425 /* SupadrivePreviewMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = E46176B49D00F2095C1B7E62 /* SupadrivePreviewMode.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		00F473B4143C1171596052DF /* BrowserItemMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserItemMetadata.swift; sourceTree = "<group>"; };
+		0608A351B49CC4B343AC0303 /* LoadingOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoadingOverlay.swift; sourceTree = "<group>"; };
+		067B0661F7B15FFDBAA47049 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		0F3D18568D660B03E1B82989 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
+		1029DDE3CDC07A6129EE4DCB /* SupadriveDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveDesign.swift; sourceTree = "<group>"; };
+		122F2F933699C079C4670D79 /* SpacesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpacesView.swift; sourceTree = "<group>"; };
+		14FB12F02C501D8DBE69491A /* BrowserItemActionsMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserItemActionsMenu.swift; sourceTree = "<group>"; };
+		198EEE5EFA08EEAD789A8C88 /* SpaceTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceTile.swift; sourceTree = "<group>"; };
+		199F07B278BEA46F48D37579 /* RenameItemSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenameItemSheet.swift; sourceTree = "<group>"; };
+		1C883E8782857D934FBEB1AD /* MoveItemSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveItemSheet.swift; sourceTree = "<group>"; };
+		1D1B2960B2799242D517AC21 /* BrowserFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserFolder.swift; sourceTree = "<group>"; };
+		1EAB1A9A4F0369A4B64E403E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		204600ABAD3E5DB34111BA17 /* ShareFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareFolderSheet.swift; sourceTree = "<group>"; };
+		262594ABC0EBAB766F261BF9 /* SpaceRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceRow.swift; sourceTree = "<group>"; };
+		35EF8CB98BAFA97F229151C0 /* NewSpaceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewSpaceSheet.swift; sourceTree = "<group>"; };
+		3DAA0874C5FD0849B573FAC7 /* SupadriveMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SupadriveMobile.entitlements; sourceTree = "<group>"; };
+		40D35EDEF62D92AB0F4E2EDE /* BrowserGridItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserGridItem.swift; sourceTree = "<group>"; };
+		47B000000E730781BD3963DE /* SupadriveMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveMark.swift; sourceTree = "<group>"; };
+		4857784720B0BB2FA290BE43 /* SupadriveButtonStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveButtonStyle.swift; sourceTree = "<group>"; };
+		59199B956F03D69E86C23AD0 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		594CCA5A9C5162B512637722 /* NamespaceTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NamespaceTree.swift; sourceTree = "<group>"; };
+		59EB57DC411C8ED8F78E77F8 /* SupadriveMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SupadriveMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		61241E9930059C5B4A7C6122 /* BrowserThumbnail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserThumbnail.swift; sourceTree = "<group>"; };
+		6127C30780D913AEEAFC7C3F /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		615F2C0642646A7594927110 /* ManifestRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManifestRepository.swift; sourceTree = "<group>"; };
+		62AA6FDEC358036CA71BDA91 /* VerificationCodeField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerificationCodeField.swift; sourceTree = "<group>"; };
+		68D50FD55230D51D80137AC1 /* AccountName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountName.swift; sourceTree = "<group>"; };
+		6CA7EA2C8AD587F1B4A8384F /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
+		72A1A2A3F7B69C1CA4867AF3 /* SettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSection.swift; sourceTree = "<group>"; };
+		73F093EEFB72916E89C1B510 /* RangePlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RangePlanner.swift; sourceTree = "<group>"; };
+		77A2F2AC8130D4E3D863530F /* BrowserLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserLayout.swift; sourceTree = "<group>"; };
+		82F3A4EB09A2A80B69396B63 /* SpaceTrashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceTrashView.swift; sourceTree = "<group>"; };
+		8442360544F1050CD066F9B6 /* LoginHeading.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginHeading.swift; sourceTree = "<group>"; };
+		8718180562B2F8E8545061A7 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		87D932959869FCDF30A77AF7 /* StreamPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamPreview.swift; sourceTree = "<group>"; };
+		89BB5F45A812FD45F07C7584 /* SupadriveMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveMobileApp.swift; sourceTree = "<group>"; };
+		9782BB54110E15B7A35FE10B /* Materializer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Materializer.swift; sourceTree = "<group>"; };
+		98326FC2466D57F9853C616D /* BrowserGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserGridView.swift; sourceTree = "<group>"; };
+		9E4C7BC3DB3AD205CCE6877E /* SpaceBrowserFolderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceBrowserFolderView.swift; sourceTree = "<group>"; };
+		B652AAE98B8BEB06AF2B3D1B /* BrowserEmptyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserEmptyView.swift; sourceTree = "<group>"; };
+		B717D2473907F72E0AE62C85 /* BrowserSyncStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSyncStatusView.swift; sourceTree = "<group>"; };
+		B9AFAEEBB7AFE04B8D3343C6 /* SupadriveFieldBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveFieldBackground.swift; sourceTree = "<group>"; };
+		BF1DEC72F03736D1CA12D0DF /* BrowserTransferState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTransferState.swift; sourceTree = "<group>"; };
+		C01B38F3CF28C792FA23D3E0 /* SettingsRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRow.swift; sourceTree = "<group>"; };
+		C920F30EB56571139C14A169 /* SpaceBrowserModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceBrowserModel.swift; sourceTree = "<group>"; };
+		C9F898BEA74094B3E663341C /* LoginStatusMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginStatusMessage.swift; sourceTree = "<group>"; };
+		CC4CE66DD2459721F2B990C3 /* FileThumbnailCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileThumbnailCache.swift; sourceTree = "<group>"; };
+		D51492717E9C776C67F9C0B9 /* FileRangeReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileRangeReader.swift; sourceTree = "<group>"; };
+		D54D76DFD8785375A61E7213 /* ItemMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMetadata.swift; sourceTree = "<group>"; };
+		D6AE22336872703F3DF49EC0 /* BrowserPresentedError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPresentedError.swift; sourceTree = "<group>"; };
+		E3B058B9A3670C8D4D3BD4AA /* BrowserListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserListView.swift; sourceTree = "<group>"; };
+		E46176B49D00F2095C1B7E62 /* SupadrivePreviewMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadrivePreviewMode.swift; sourceTree = "<group>"; };
+		E4641A780473420C0650DB0F /* CreateFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateFolderSheet.swift; sourceTree = "<group>"; };
+		ECCFB05742D750E8D8388960 /* AccountSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSettingsView.swift; sourceTree = "<group>"; };
+		F7E20DBE57FC0D29AB2D5377 /* SecureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureStore.swift; sourceTree = "<group>"; };
+		F8B6D7419C45B71FB6BB291C /* SpaceBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceBrowserView.swift; sourceTree = "<group>"; };
+		FCAB773944C8A90317E41B44 /* BrowserListRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserListRow.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		5272FA291B65230E782BC1BE /* App */ = {
+			isa = PBXGroup;
+			children = (
+				68D50FD55230D51D80137AC1 /* AccountName.swift */,
+				ECCFB05742D750E8D8388960 /* AccountSettingsView.swift */,
+				8718180562B2F8E8545061A7 /* AppModel.swift */,
+				4857784720B0BB2FA290BE43 /* SupadriveButtonStyle.swift */,
+				1029DDE3CDC07A6129EE4DCB /* SupadriveDesign.swift */,
+				B9AFAEEBB7AFE04B8D3343C6 /* SupadriveFieldBackground.swift */,
+				47B000000E730781BD3963DE /* SupadriveMark.swift */,
+				3DAA0874C5FD0849B573FAC7 /* SupadriveMobile.entitlements */,
+				89BB5F45A812FD45F07C7584 /* SupadriveMobileApp.swift */,
+				E46176B49D00F2095C1B7E62 /* SupadrivePreviewMode.swift */,
+				B652AAE98B8BEB06AF2B3D1B /* BrowserEmptyView.swift */,
+				1D1B2960B2799242D517AC21 /* BrowserFolder.swift */,
+				40D35EDEF62D92AB0F4E2EDE /* BrowserGridItem.swift */,
+				98326FC2466D57F9853C616D /* BrowserGridView.swift */,
+				14FB12F02C501D8DBE69491A /* BrowserItemActionsMenu.swift */,
+				00F473B4143C1171596052DF /* BrowserItemMetadata.swift */,
+				77A2F2AC8130D4E3D863530F /* BrowserLayout.swift */,
+				FCAB773944C8A90317E41B44 /* BrowserListRow.swift */,
+				E3B058B9A3670C8D4D3BD4AA /* BrowserListView.swift */,
+				D6AE22336872703F3DF49EC0 /* BrowserPresentedError.swift */,
+				B717D2473907F72E0AE62C85 /* BrowserSyncStatusView.swift */,
+				61241E9930059C5B4A7C6122 /* BrowserThumbnail.swift */,
+				BF1DEC72F03736D1CA12D0DF /* BrowserTransferState.swift */,
+				59199B956F03D69E86C23AD0 /* ContentView.swift */,
+				E4641A780473420C0650DB0F /* CreateFolderSheet.swift */,
+				CC4CE66DD2459721F2B990C3 /* FileThumbnailCache.swift */,
+				067B0661F7B15FFDBAA47049 /* Info.plist */,
+				0608A351B49CC4B343AC0303 /* LoadingOverlay.swift */,
+				8442360544F1050CD066F9B6 /* LoginHeading.swift */,
+				C9F898BEA74094B3E663341C /* LoginStatusMessage.swift */,
+				6CA7EA2C8AD587F1B4A8384F /* LoginView.swift */,
+				1C883E8782857D934FBEB1AD /* MoveItemSheet.swift */,
+				35EF8CB98BAFA97F229151C0 /* NewSpaceSheet.swift */,
+				199F07B278BEA46F48D37579 /* RenameItemSheet.swift */,
+				C01B38F3CF28C792FA23D3E0 /* SettingsRow.swift */,
+				72A1A2A3F7B69C1CA4867AF3 /* SettingsSection.swift */,
+				204600ABAD3E5DB34111BA17 /* ShareFolderSheet.swift */,
+				9E4C7BC3DB3AD205CCE6877E /* SpaceBrowserFolderView.swift */,
+				C920F30EB56571139C14A169 /* SpaceBrowserModel.swift */,
+				F8B6D7419C45B71FB6BB291C /* SpaceBrowserView.swift */,
+				262594ABC0EBAB766F261BF9 /* SpaceRow.swift */,
+				122F2F933699C079C4670D79 /* SpacesView.swift */,
+				198EEE5EFA08EEAD789A8C88 /* SpaceTile.swift */,
+				82F3A4EB09A2A80B69396B63 /* SpaceTrashView.swift */,
+				87D932959869FCDF30A77AF7 /* StreamPreview.swift */,
+				62AA6FDEC358036CA71BDA91 /* VerificationCodeField.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		8815D1AFEF9CA7F8D5B1CE87 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				59EB57DC411C8ED8F78E77F8 /* SupadriveMobile.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		9F48530DF79BEBDB14F074EE /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				0F3D18568D660B03E1B82989 /* APIClient.swift */,
+				D51492717E9C776C67F9C0B9 /* FileRangeReader.swift */,
+				D54D76DFD8785375A61E7213 /* ItemMetadata.swift */,
+				615F2C0642646A7594927110 /* ManifestRepository.swift */,
+				9782BB54110E15B7A35FE10B /* Materializer.swift */,
+				6127C30780D913AEEAFC7C3F /* Models.swift */,
+				594CCA5A9C5162B512637722 /* NamespaceTree.swift */,
+				73F093EEFB72916E89C1B510 /* RangePlanner.swift */,
+				F7E20DBE57FC0D29AB2D5377 /* SecureStore.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		CF81C4022518322E5305617D = {
+			isa = PBXGroup;
+			children = (
+				5272FA291B65230E782BC1BE /* App */,
+				9F48530DF79BEBDB14F074EE /* Core */,
+				F83F61C0FBA075002AB9C5EF /* Resources */,
+				8815D1AFEF9CA7F8D5B1CE87 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F83F61C0FBA075002AB9C5EF /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				1EAB1A9A4F0369A4B64E403E /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		44293DA218FB46648833B493 /* SupadriveMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4EA30DCD348CBE0998DC0681 /* Build configuration list for PBXNativeTarget "SupadriveMobile" */;
+			buildPhases = (
+				1F1036BB0590D08C0999BBE2 /* Sources */,
+				FA9EE8E5072A8E7DB6AF318B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SupadriveMobile;
+			packageProductDependencies = (
+			);
+			productName = SupadriveMobile;
+			productReference = 59EB57DC411C8ED8F78E77F8 /* SupadriveMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		49AE64BA59CA7F99D4E1531B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					44293DA218FB46648833B493 = {
+						DevelopmentTeam = B9G2ULB279;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = B2B65CF99E141669797CDC11 /* Build configuration list for PBXProject "SupadriveMobile" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = CF81C4022518322E5305617D;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 8815D1AFEF9CA7F8D5B1CE87 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				44293DA218FB46648833B493 /* SupadriveMobile */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FA9EE8E5072A8E7DB6AF318B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8049EE7F151FADC26C4FE16F /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1F1036BB0590D08C0999BBE2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0DA9FECDC7837715845901FC /* APIClient.swift in Sources */,
+				729060684AFAAD383C926789 /* AccountName.swift in Sources */,
+				31156E16BBCFBDAB9A96A999 /* AccountSettingsView.swift in Sources */,
+				044300D8F707E67D35240ABC /* AppModel.swift in Sources */,
+				278D0EE59534492682A15303 /* SupadriveButtonStyle.swift in Sources */,
+				8F63621CE435ABDBDA5A4462 /* SupadriveDesign.swift in Sources */,
+				D0023CC2596F069514C63D36 /* SupadriveFieldBackground.swift in Sources */,
+				2ADB30FCD29E5D50EEA16423 /* SupadriveMark.swift in Sources */,
+				77094F49E32403E513443216 /* SupadriveMobileApp.swift in Sources */,
+				FF320835E70DE81DA6934425 /* SupadrivePreviewMode.swift in Sources */,
+				60AD3C9EFEC9EF272765A912 /* BrowserEmptyView.swift in Sources */,
+				F9EFE1BD4E7E1FE5C911C79C /* BrowserFolder.swift in Sources */,
+				D0C2DBC7E17BD6143B4B0C09 /* BrowserGridItem.swift in Sources */,
+				152639652752C8F8ABB3A900 /* BrowserGridView.swift in Sources */,
+				2E04FF0DCAD92C9AE24E7522 /* BrowserItemActionsMenu.swift in Sources */,
+				7D9B742A1D1F01FEB2B43CEE /* BrowserItemMetadata.swift in Sources */,
+				B57B7F7978900178E8D0351F /* BrowserLayout.swift in Sources */,
+				0CBA2204E47D2763FE23CE06 /* BrowserListRow.swift in Sources */,
+				BAC4B97491924EF3A44F5FCE /* BrowserListView.swift in Sources */,
+				1BE32E7F7B5980A61519FA5A /* BrowserPresentedError.swift in Sources */,
+				11856EEBFE9E08E09F099DC1 /* BrowserSyncStatusView.swift in Sources */,
+				4C44B221E9D52BBE28E75CEE /* BrowserThumbnail.swift in Sources */,
+				EFB295EF233440315D8BDF57 /* BrowserTransferState.swift in Sources */,
+				BCE658668E0307133C72D139 /* ContentView.swift in Sources */,
+				B990E7A98C73253B1176EE5F /* CreateFolderSheet.swift in Sources */,
+				B43C99906774F0A1F499A0D6 /* FileRangeReader.swift in Sources */,
+				ECAA94E0F8765BEB17DBA30A /* FileThumbnailCache.swift in Sources */,
+				A78274EB9A17AA0351B6EFA0 /* ItemMetadata.swift in Sources */,
+				4AB87352A52078D9450E48C9 /* LoadingOverlay.swift in Sources */,
+				E0557EE00B680E788D6801CD /* LoginHeading.swift in Sources */,
+				9D64E689556261748D2512CF /* LoginStatusMessage.swift in Sources */,
+				C6603EF4F8189BEFF6E88214 /* LoginView.swift in Sources */,
+				9AAB33799DE1C2C819CF17E9 /* ManifestRepository.swift in Sources */,
+				A3B8AAAF44EB3C9C92CD978E /* Materializer.swift in Sources */,
+				31BED988FAECEE5B746D8734 /* Models.swift in Sources */,
+				52CDABADB6A0549918B2D232 /* MoveItemSheet.swift in Sources */,
+				AD1ACFF3235DB5DA64FD1C42 /* NamespaceTree.swift in Sources */,
+				6769E5AE791DE8505D05F345 /* NewSpaceSheet.swift in Sources */,
+				7197EEE0EFC3A628A55473DF /* RangePlanner.swift in Sources */,
+				1805664D5C5303FE993194B7 /* RenameItemSheet.swift in Sources */,
+				1E737D4606223A26328D985B /* SecureStore.swift in Sources */,
+				2ED8168245C3695FC0EFB691 /* SettingsRow.swift in Sources */,
+				DB93D94BFF7BAFF2740C4F53 /* SettingsSection.swift in Sources */,
+				5EFD87817180403BE3DCF119 /* ShareFolderSheet.swift in Sources */,
+				A46C090889AEE8892856A930 /* SpaceBrowserFolderView.swift in Sources */,
+				EF9FBC177EBE7766794004F0 /* SpaceBrowserModel.swift in Sources */,
+				CD5E372E83062D23CCDF8A17 /* SpaceBrowserView.swift in Sources */,
+				A565FF91EED33964D8819B5C /* SpaceRow.swift in Sources */,
+				3F747EE38C77FB752B8EE623 /* SpaceTile.swift in Sources */,
+				CB87CCED2FAD408A4BEA3D27 /* SpaceTrashView.swift in Sources */,
+				A6D46BC4E03B4D477407DE0C /* SpacesView.swift in Sources */,
+				585FB8FC86A0DFBBCDA3F9B5 /* StreamPreview.swift in Sources */,
+				F32BEAC281BB019960A84EE4 /* VerificationCodeField.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		18D4A1D86FBB71935990CC11 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/SupadriveMobile.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				SUPADRIVE_API_BASE_URL = "https://api.staging.supadrive.app";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.supadrive.mobile;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D3AB805E84EAB6A2FA8F5EAE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/SupadriveMobile.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				SUPADRIVE_API_BASE_URL = "https://api.staging.supadrive.app";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.supadrive.mobile;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E40D72D8EF656A03F9A34128 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		E45502BF1FF3DCC2EB505206 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		4EA30DCD348CBE0998DC0681 /* Build configuration list for PBXNativeTarget "SupadriveMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D3AB805E84EAB6A2FA8F5EAE /* Debug */,
+				18D4A1D86FBB71935990CC11 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B2B65CF99E141669797CDC11 /* Build configuration list for PBXProject "SupadriveMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E45502BF1FF3DCC2EB505206 /* Debug */,
+				E40D72D8EF656A03F9A34128 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 49AE64BA59CA7F99D4E1531B /* Project object */;
+}

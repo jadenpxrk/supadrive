@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Run the repo test tier (Scripts to Rule Them All).
+# Default: checks for the current dirty tree. Pass --full for every package.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+exec ./scripts/agent/verify "${1:---changed}"

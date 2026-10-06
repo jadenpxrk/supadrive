@@ -1,0 +1,284 @@
+import type {
+  AppConfig,
+  CreateFileSpaceResponse,
+  CreateTeamResponse,
+  FileSpace,
+  FileSpaceAccess,
+  GrantedFileSpaceAccess,
+  LoginResponse,
+  Team,
+  TeamDirectory,
+  TeamInvite,
+  TeamRole,
+  TeamState,
+  User,
+  Workspace,
+} from "../contracts/account.js";
+import type { FileSpaceStore } from "./file-space-store.js";
+import type { StoredFolderGrant } from "./folder-access.js";
+
+export type LoginCode = {
+  email: string;
+  code: string;
+  expiresAt: string;
+};
+
+export type SessionRecord = {
+  token: string;
+  userID: string;
+  deviceID: string;
+  expiresAt: string;
+};
+
+export type AccountStore = FileSpaceStore & {
+  purgeExpiredFileSpaces(now: Date, storage: StorageDefaults): Promise<void>;
+  createUser(input: { email: string; name?: string }): Promise<User>;
+  userByEmail(email: string): Promise<User | null>;
+  userByID(userID: string): Promise<User | null>;
+  createLoginCode(input: { email: string; code: string; expiresAt: string }): Promise<LoginCode>;
+  consumeLoginCode(input: { email: string; code: string; now: Date }): Promise<User>;
+  createSession(input: { userID: string; deviceID: string; expiresAt: string }): Promise<SessionRecord>;
+  restoreSession(input: { token: string; deviceID: string; now: Date; storage: StorageDefaults }): Promise<LoginResponse>;
+  revokeSession(input: { token: string; now: Date }): Promise<void>;
+  revokeDeviceSessions(input: { token: string; deviceID: string; now: Date }): Promise<void>;
+  revokeAllSessions(input: { token: string; now: Date }): Promise<void>;
+  createTeam(input: {
+    ownerUserID: string;
+    name: string;
+    workspaceName: string;
+    deviceID: string;
+    sessionExpiresAt: string;
+    storage: StorageDefaults;
+  }): Promise<CreateTeamResponse>;
+  teamState(input: { teamID: string; token: string; now: Date; storage: StorageDefaults }): Promise<TeamState>;
+  createFileSpace(input: {
+    teamID: string;
+    workspaceID: string;
+    name: string;
+    deviceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<CreateFileSpaceResponse>;
+  deleteFileSpace(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<void>;
+  scheduleFileSpaceDeletion(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+    confirmationPhrase: string;
+    code: string;
+  }): Promise<{ purgeAt: string }>;
+  cancelFileSpaceDeletion(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<void>;
+  storageGrantContext(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+    minAccess?: "read" | "write";
+  }): Promise<StorageGrantContext>;
+  teamDirectory(input: { teamID: string; token: string; now: Date }): Promise<TeamDirectory>;
+  createInvite(input: {
+    teamID: string;
+    email: string;
+    defaultAccess: GrantedFileSpaceAccess;
+    token: string;
+    now: Date;
+  }): Promise<TeamInvite>;
+  revokeInvite(input: { teamID: string; inviteID: string; token: string; now: Date }): Promise<void>;
+  acceptInvite(input: {
+    inviteID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<CreateTeamResponse>;
+  pendingInvites(input: { token: string; now: Date }): Promise<TeamInvite[]>;
+  removeMember(input: { teamID: string; userID: string; token: string; now: Date }): Promise<void>;
+  updateMemberRole(input: {
+    teamID: string;
+    userID: string;
+    role: TeamRole;
+    token: string;
+    now: Date;
+  }): Promise<void>;
+  setFileSpaceGrant(input: {
+    teamID: string;
+    fileSpaceID: string;
+    userID: string;
+    access: FileSpaceAccess;
+    token: string;
+    now: Date;
+  }): Promise<void>;
+  setFileSpaceItemGrant(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    itemID: string;
+    userID: string;
+    access: FileSpaceAccess;
+    token: string;
+    now: Date;
+  }): Promise<void>;
+  fileSpaceItemGrants(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    itemID: string;
+    token: string;
+    now: Date;
+  }): Promise<Array<{ userID: string; access: "read" | "write" }>>;
+  createFileSpaceItemLink(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    itemID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+    expiresAt: string;
+  }): Promise<{ id: string; path: string; expiresAt: string }>;
+  resolveFileSpaceItemLink(input: {
+    linkID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<ResolvedFileSpaceItemLink>;
+};
+
+export type ResolvedFileSpaceItemLink =
+  | { kind: "folder"; path: string }
+  | {
+    kind: "file";
+    path: string;
+    bucket: string;
+    region: string;
+    endpointURL?: string;
+    objectKey: string;
+    objectETag?: string;
+    objectVersionID?: string;
+  };
+
+export type StorageDefaults = {
+  bucket: string;
+  region: string;
+  endpointURL?: string;
+  prefix: string;
+};
+
+export type StoredTeamMembership = {
+  teamID: string;
+  userID: string;
+  role: "owner" | "member";
+  createdAt?: string;
+};
+
+export type StoredTeamInvite = {
+  id: string;
+  teamID: string;
+  email: string;
+  role: TeamRole;
+  defaultAccess: GrantedFileSpaceAccess;
+  invitedByUserID: string;
+  expiresAt: string;
+  acceptedAt?: string;
+  createdAt: string;
+};
+
+export type StoredFileSpaceGrant = {
+  fileSpaceID: string;
+  teamID: string;
+  userID: string;
+  access: Exclude<FileSpaceAccess, "none">;
+  createdAt: string;
+};
+
+export type StoreState = {
+  users: Map<string, User>;
+  usersByEmail: Map<string, string>;
+  loginCodes: Map<string, LoginCode>;
+  sessions: Map<string, SessionRecord>;
+  teams: Map<string, Team>;
+  memberships: StoredTeamMembership[];
+  invites: StoredTeamInvite[];
+  grants: StoredFileSpaceGrant[];
+  folderGrants: StoredFolderGrant[];
+  workspaces: Map<string, Workspace>;
+  fileSpaces: Map<string, FileSpace>;
+  storageByTeam: Map<string, StorageDefaults>;
+};
+
+export type StorageGrantContext = {
+  user: User;
+  team: Team;
+  workspace: Workspace;
+  fileSpace: FileSpace;
+  appConfig: AppConfig;
+  fullSpaceAccess: boolean;
+};
+
+export type AppConfigInput = {
+  user: User;
+  team: Team;
+  workspace: Workspace;
+  fileSpace?: FileSpace;
+  deviceID?: string;
+  storage: StorageDefaults;
+};
+
+export function buildAppConfig(input: AppConfigInput): AppConfig {
+  const filespace = input.fileSpace;
+  const basePrefix = joinPrefix(input.storage.prefix, input.team.id, input.workspace.id);
+  const objectPrefix = filespace ? joinPrefix(basePrefix, filespace.id, "objects") : joinPrefix(basePrefix, "objects");
+  return {
+    accountEmail: input.user.email,
+    tenantID: input.team.id,
+    workspaceID: input.workspace.id,
+    workspace: input.workspace.name,
+    fileSpaceID: filespace?.id,
+    fileSpace: filespace?.name,
+    deviceID: input.deviceID,
+    bucket: input.storage.bucket,
+    region: input.storage.region,
+    endpointURL: input.storage.endpointURL,
+    controlKey: filespace ? joinPrefix(basePrefix, filespace.id, "control.json") : joinPrefix(basePrefix, "control.json"),
+    priorityKey: filespace ? joinPrefix(basePrefix, filespace.id, "priority.json") : joinPrefix(basePrefix, "priority.json"),
+    objectPrefix,
+  };
+}
+
+export function sessionTokenFromAuthorization(header: string | undefined): string | null {
+  if (!header) {
+    return null;
+  }
+  const [scheme, token] = header.split(/\s+/, 2);
+  if (scheme?.toLowerCase() !== "bearer" || !token) {
+    return null;
+  }
+  return token;
+}
+
+export function joinPrefix(...parts: Array<string | undefined>): string {
+  return parts
+    .filter((part): part is string => Boolean(part))
+    .map((part) => part.replace(/^\/+|\/+$/g, ""))
+    .filter(Boolean)
+    .join("/");
+}

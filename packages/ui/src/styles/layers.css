@@ -1,0 +1,10 @@
+/**
+ * Declares the cascade order once, up front.
+ *
+ * `sds.reset` and `sds.compat` lose to StyleX; `sds.override` wins. StyleX
+ * emits its own layers as `sds.stylex.priorityN` (see `STYLEX_LAYER_PREFIX`
+ * in `src/vite.ts`), so naming the parent here positions all of
+ * them without having to enumerate them. Keep this statement identical to
+ * `STYLE_LAYER_ORDER`.
+ */
+@layer sds.reset, sds.compat, sds.stylex, sds.override;

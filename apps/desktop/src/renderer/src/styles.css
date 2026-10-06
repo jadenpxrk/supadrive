@@ -1,0 +1,70 @@
+@import "@supadrive/ui/styles.css";
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  background: rgb(var(--bg-page));
+  color: rgb(var(--text-primary));
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+:where(
+  button:not(:disabled):not([aria-disabled="true"]),
+  a[href]:not([aria-disabled="true"]),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="menuitem"]:not([aria-disabled="true"]),
+  [role="option"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"])
+) {
+  cursor: pointer;
+}
+
+:where(button:disabled, [aria-disabled="true"]) {
+  cursor: default;
+}
+
+[data-app-region="drag"] {
+  -webkit-app-region: drag;
+}
+
+[data-app-region="no-drag"],
+button,
+input,
+a,
+textarea {
+  -webkit-app-region: no-drag;
+}
+
+body.spotlight-window,
+body.spotlight-window #root {
+  background: transparent;
+  overflow: hidden;
+  height: auto;
+  min-height: 0;
+}
+
+/* Cmd+K must appear instantly: no CSS enter/exit motion in this window. */
+body.spotlight-window,
+body.spotlight-window * {
+  animation-duration: 0ms !important;
+  animation-delay: 0ms !important;
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}

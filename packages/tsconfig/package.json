@@ -1,0 +1,12 @@
+{
+  "name": "@supadrive/tsconfig",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./base.json": "./base.json",
+    "./next.json": "./next.json",
+    "./node.json": "./node.json",
+    "./react.json": "./react.json"
+  }
+}

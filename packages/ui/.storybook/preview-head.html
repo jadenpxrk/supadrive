@@ -1,0 +1,11 @@
+<!--
+  Declares the cascade order before anything else loads.
+
+  In dev, the StyleX plugin injects its stylesheet as a <link> in <head> while
+  Vite injects src/index.css as a <style> later, from JS. A cascade layer takes
+  its position from wherever it is FIRST declared, so without this the StyleX
+  layers would be declared before sds.reset and the reset would win.
+
+  Keep in sync with src/styles/layers.css.
+-->
+<style>@layer sds.reset, sds.compat, sds.stylex, sds.override;</style>

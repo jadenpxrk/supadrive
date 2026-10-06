@@ -1,0 +1,188 @@
+/**
+ * Theme colors are rgb triples. Wrap at the use site: rgb(var(--text-primary)).
+ * StyleX does that in `tokens.stylex.ts`. Plain CSS does it in the rule.
+ *
+ * Names: --text-* --bg-* --tint-* --border-* --shadow-color-* --shadow-*.
+ * Do not add a second alias layer (background, foreground, muted-foreground).
+ * Host-only props (--icon-size, --sds-enter-*) are set on elements, not here.
+ */
+
+:root,
+.light,
+.dark .theme-inverse {
+  --tint-secondary: 0 0 0 / .06;
+  --text-primary: 25 25 25;
+  --text-secondary: 125 125 125;
+  --border-secondary: 0 0 0 / .08;
+  --text-disabled: 25 25 25 / .4;
+  --border-primary: 0 0 0 / .1;
+  --bg-page: 252 252 252;
+  --bg-wash: 248 248 248;
+  --bg-elevated-wax: 255 255 255 / .94;
+  --bg-accent-neutral: 54 54 54;
+  --text-accent-primary: 123 131 235;
+  --text-always-black: 13 15 13;
+  --text-primary-inverse: 255 255 255;
+  --bg-elevated: 255 255 255;
+  --text-primary-strong: 0 0 0;
+  --shadow-color-sm: 0 0 0 / .05;
+  --shadow-color-2xl: 0 0 0 / .25;
+  --tint-secondary-always-black: 0 0 0 / .06;
+  --text-red: 245 59 58;
+  --text-purple: 149 108 222;
+  --text-orange: 245 142 58;
+  --tint-primary: 0 0 0 / .08;
+  --tint-primary-always-black: 0 0 0 / .08;
+  --text-always-white: 255 255 255;
+  --text-link: 5 81 128;
+  --bg-accent-secondary: 123 131 235 / .18;
+  --text-shimmer-stop-1: 0 0 0 / .4;
+  --text-shimmer-stop-2: 0 0 0 / .8;
+  --border-secondary-always-black: 0 0 0 / .08;
+  --border-primary-always-black: 0 0 0 / .1;
+  --bg-elevated-transparent: 255 255 255;
+  --shadow-color-lg: 0 0 0 / .1;
+  --shadow-color-base: 0 0 0 / .06;
+  --bg-red: 245 59 58 / .12;
+  --tint-red: 245 59 58 / .12;
+  --bg-purple: 149 108 222 / .12;
+  --tint-purple: 149 108 222 / .12;
+  --bg-scrim: 0 0 0 / .12;
+  --text-green: 0 165 88;
+  --bg-green: 62 237 155 / .2;
+  --tint-green: 62 237 155 / .2;
+  --bg-orange: 245 142 58 / .12;
+  --tint-orange: 245 142 58 / .12;
+  --text-link-strong: 5 81 128;
+  --tint-tertiary-always-black: 0 0 0 / .04;
+  --tint-tertiary: 0 0 0 / .04;
+  --border-primary-strong: 0 0 0;
+  --border-primary-strong-always-black: 0 0 0;
+  --bg-destructive: 245 59 58;
+  --text-destructive: 245 59 58;
+  --bg-blue: 51 125 244 / .1;
+  --tint-blue: 51 125 244 / .1;
+  --text-blue: 51 125 244;
+  --text-folder-connected: 83 190 242;
+  --bg-link: 5 81 128 / .08;
+  --border-accent-primary: 123 131 235;
+  --bg-accent-primary: 123 131 235;
+  --tint-accent-secondary: 123 131 235 / .08;
+  --shadow-inner: inset 1px 1px 1px 0px #0000001a;
+  --shadow-1: 0px 1px 2px 0px rgb(var(--shadow-color-sm));
+  --shadow-2: 0px 1px 3px 0px rgb(var(--shadow-color-base)), 0px 1px 2px 0px #0000000f;
+  --shadow-3: 0px 10px 15px -3px rgb(var(--shadow-color-lg)), 0px 4px 6px -2px #0000000d;
+  --shadow-4: 0px 25px 50px -12px rgb(var(--shadow-color-2xl));
+  --shadow-4-wax: 0px 25px 50px -12px rgb(var(--shadow-color-2xl));
+}
+
+.dark,
+.light .theme-inverse {
+  --tint-secondary: 255 255 255 / .05;
+  --text-primary: 255 255 255;
+  --text-secondary: 142 142 142;
+  --border-secondary: 255 255 255 / .04;
+  --text-disabled: 255 255 255 / .4;
+  --border-primary: 255 255 255 / .08;
+  --bg-page: 20 20 20;
+  --bg-wash: 25 25 25;
+  --bg-elevated-wax: 31 31 31 / .94;
+  --bg-accent-neutral: 249 249 249;
+  --text-accent-primary: 123 131 235;
+  --text-always-black: 13 15 13;
+  --text-primary-inverse: 0 0 0;
+  --bg-elevated: 31 31 31;
+  --text-primary-strong: 255 255 255;
+  --shadow-color-sm: 0 0 0 / .2;
+  --shadow-color-2xl: 0 0 0 / .5;
+  --tint-secondary-always-black: 0 0 0 / .04;
+  --text-red: 245 59 58;
+  --text-purple: 149 108 222;
+  --text-orange: 245 142 58;
+  --tint-primary: 255 255 255 / .08;
+  --tint-primary-always-black: 0 0 0 / .08;
+  --text-always-white: 255 255 255;
+  --text-link: 5 81 128;
+  --bg-accent-secondary: 123 131 235 / .12;
+  --text-shimmer-stop-1: 255 255 255 / .4;
+  --text-shimmer-stop-2: 255 255 255 / .8;
+  --border-secondary-always-black: 0 0 0 / .04;
+  --border-primary-always-black: 0 0 0 / .08;
+  --bg-elevated-transparent: 255 255 255 / .05;
+  --shadow-color-lg: 0 0 0 / .3;
+  --shadow-color-base: 0 0 0 / .25;
+  --bg-red: 245 59 58 / .12;
+  --tint-red: 245 59 58 / .12;
+  --bg-purple: 149 108 222 / .12;
+  --tint-purple: 149 108 222 / .12;
+  --bg-scrim: 0 0 0 / .32;
+  --text-green: 0 236 126;
+  --bg-green: 0 236 126 / .08;
+  --tint-green: 0 236 126 / .08;
+  --bg-orange: 245 142 58 / .08;
+  --tint-orange: 245 142 58 / .08;
+  --text-link-strong: 5 81 128;
+  --tint-tertiary-always-black: 0 0 0 / .02;
+  --tint-tertiary: 255 255 255 / .03;
+  --border-primary-strong: 255 255 255;
+  --border-primary-strong-always-black: 0 0 0;
+  --bg-destructive: 245 59 58;
+  --text-destructive: 245 59 58;
+  --bg-blue: 51 125 244 / .1;
+  --tint-blue: 51 125 244 / .1;
+  --text-blue: 51 125 244;
+  --text-folder-connected: 96 198 245;
+  --bg-link: 5 81 128 / .08;
+  --border-accent-primary: 123 131 235;
+  --bg-accent-primary: 123 131 235;
+  --tint-accent-secondary: 123 131 235 / .1;
+  --shadow-inner: inset 0px -1px 1px 0px #ffffff0a;
+  --shadow-1: 0px 1px 2px 0px rgb(var(--shadow-color-sm));
+  --shadow-2: 0px 1px 3px 0px rgb(var(--shadow-color-base)), 0px 1px 2px 0px #0000000f;
+  --shadow-3: 0px 10px 15px -3px rgb(var(--shadow-color-lg)), 0px 4px 6px -2px #0000000d;
+  --shadow-4: 0px 25px 50px -12px rgb(var(--shadow-color-2xl));
+  --shadow-4-wax: 0px 25px 50px -12px rgb(var(--shadow-color-2xl));
+}
+
+:root {
+  --control-height: 1.875rem;
+  --icon-stroke-width: 1.5;
+  --font-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Raleway Variable", Raleway, var(--font-sans);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+/**
+ * StyleX cannot target an ancestor `.dark` class, so the light/dark split for
+ * control surfaces lives here and components consume one token.
+ */
+:root,
+.light,
+.dark .theme-inverse {
+  --control-surface: transparent;
+  --control-surface-muted: rgb(var(--bg-page));
+  --control-track: rgb(var(--border-secondary));
+  --control-track-strong: rgb(var(--border-primary));
+  --control-inner-highlight: 0 1px rgb(0 0 0 / 0.04);
+  --control-inner-highlight-strong: 0 1px rgb(0 0 0 / 0.06);
+}
+
+.dark,
+.light .theme-inverse {
+  --control-surface: color-mix(in srgb, rgb(var(--border-secondary)) 30%, transparent);
+  --control-surface-muted: color-mix(in srgb, rgb(var(--border-secondary)) 32%, transparent);
+  --control-track: color-mix(in srgb, rgb(var(--border-secondary)) 32%, transparent);
+  --control-track-strong: color-mix(in srgb, rgb(var(--border-secondary)) 64%, transparent);
+  --control-inner-highlight: 0 -1px rgb(255 255 255 / 0.06);
+  --control-inner-highlight-strong: 0 -1px rgb(255 255 255 / 0.06);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

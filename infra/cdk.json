@@ -1,0 +1,3 @@
+{
+  "app": "pnpm build && node dist/bin/supadrive-infra.js"
+}

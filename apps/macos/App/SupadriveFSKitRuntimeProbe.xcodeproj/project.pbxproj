@@ -1,0 +1,536 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		100000000000000000000001 /* HostMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000101 /* HostMain.swift */; };
+		100000000000000000000002 /* SupadriveFSKitExtensionProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000102 /* SupadriveFSKitExtensionProbe.swift */; };
+		100000000000000000000003 /* SupadriveFSKitProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000103 /* SupadriveFSKitProbe.swift */; };
+		100000000000000000000004 /* SupadriveFilesystem.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 100000000000000000000202 /* SupadriveFilesystem.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		100000000000000000000005 /* icon.icns in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000108 /* icon.icns */; };
+		100000000000000000000006 /* SupadriveFinderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000109 /* SupadriveFinderSync.swift */; };
+		100000000000000000000007 /* SupadriveFinderSync.appex in Embed Finder Sync */ = {isa = PBXBuildFile; fileRef = 100000000000000000000203 /* SupadriveFinderSync.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		100000000000000000000008 /* FinderSync.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 100000000000000000000110 /* FinderSync.framework */; };
+		100000000000000000000009 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000113 /* AppIcon.icon */; };
+		100000000000000000000010 /* SupadriveProgressiveRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000114 /* SupadriveProgressiveRead.swift */; };
+		100000000000000000000250 /* SupadriveFSKitTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000150 /* SupadriveFSKitTypes.swift */; };
+		100000000000000000000251 /* SupadriveFSKitPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000151 /* SupadriveFSKitPath.swift */; };
+		100000000000000000000252 /* SupadriveFSKitItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000152 /* SupadriveFSKitItem.swift */; };
+		100000000000000000000253 /* SupadriveFSKitVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000153 /* SupadriveFSKitVolume.swift */; };
+		100000000000000000000254 /* SupadriveFSKitFileSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000154 /* SupadriveFSKitFileSystem.swift */; };
+		100000000000000000000011 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000113 /* AppIcon.icon */; };
+		100000000000000000000012 /* SupadriveAccountBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000115 /* SupadriveAccountBackend.swift */; };
+		100000000000000000000013 /* SupadriveDashboardChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000116 /* SupadriveDashboardChrome.swift */; };
+		100000000000000000000014 /* SupadriveAccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000117 /* SupadriveAccountView.swift */; };
+		100000000000000000000015 /* SupadriveFilesystemApprovalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000118 /* SupadriveFilesystemApprovalView.swift */; };
+		100000000000000000000016 /* SupadrivePreferencesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000119 /* SupadrivePreferencesView.swift */; };
+		100000000000000000000017 /* SupadriveProductGuides.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000120 /* SupadriveProductGuides.swift */; };
+		100000000000000000000018 /* SupadriveSpotlightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000121 /* SupadriveSpotlightView.swift */; };
+		100000000000000000000210 /* SupadriveAppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000122 /* SupadriveAppConfig.swift */; };
+		100000000000000000000211 /* SupadriveRuntimeStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000123 /* SupadriveRuntimeStatus.swift */; };
+		100000000000000000000212 /* SupadriveHostDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000124 /* SupadriveHostDiagnostics.swift */; };
+		100000000000000000000213 /* SupadriveShareSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000125 /* SupadriveShareSetupView.swift */; };
+		100000000000000000000214 /* SupadriveHostSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000126 /* SupadriveHostSupport.swift */; };
+		100000000000000000000215 /* SupadriveStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000127 /* SupadriveStatusView.swift */; };
+		100000000000000000000216 /* SupadriveSpotlightChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000128 /* SupadriveSpotlightChrome.swift */; };
+		100000000000000000000217 /* SupadriveAppController+Menu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000129 /* SupadriveAppController+Menu.swift */; };
+		100000000000000000000218 /* SupadriveAppController+Spotlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000130 /* SupadriveAppController+Spotlight.swift */; };
+		100000000000000000000219 /* SupadriveAppController+Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000131 /* SupadriveAppController+Account.swift */; };
+		100000000000000000000220 /* SupadriveAppController+Setup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000132 /* SupadriveAppController+Setup.swift */; };
+		100000000000000000000221 /* SupadriveAppController+Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000133 /* SupadriveAppController+Support.swift */; };
+		100000000000000000000222 /* SupadriveCredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000134 /* SupadriveCredentialStore.swift */; };
+		100000000000000000000223 /* SupadriveProductCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000135 /* SupadriveProductCheck.swift */; };
+		100000000000000000000224 /* SupadriveAppController+Folder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000136 /* SupadriveAppController+Folder.swift */; };
+		100000000000000000000225 /* SupadriveAppController+Status.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000137 /* SupadriveAppController+Status.swift */; };
+		100000000000000000000226 /* SupadriveAppController+Runtime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000138 /* SupadriveAppController+Runtime.swift */; };
+		100000000000000000000227 /* SupadriveAppController+Windows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000139 /* SupadriveAppController+Windows.swift */; };
+		100000000000000000000228 /* SupadriveWorkspaceShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000140 /* SupadriveWorkspaceShare.swift */; };
+		100000000000000000000229 /* SupadriveHostProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000141 /* SupadriveHostProcess.swift */; };
+		100000000000000000000230 /* SupadrivePackageIntegrity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000142 /* SupadrivePackageIntegrity.swift */; };
+		100000000000000000000237 /* SupadriveSupportSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000149 /* SupadriveSupportSnapshot.swift */; };
+		100000000000000000000231 /* SupadriveAccountView+FirstRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000143 /* SupadriveAccountView+FirstRun.swift */; };
+		100000000000000000000232 /* SupadriveAccountView+Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000144 /* SupadriveAccountView+Dashboard.swift */; };
+		100000000000000000000233 /* SupadriveAccountView+Upload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000145 /* SupadriveAccountView+Upload.swift */; };
+		100000000000000000000234 /* SupadriveAccountView+Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000146 /* SupadriveAccountView+Panels.swift */; };
+		100000000000000000000235 /* SupadrivePreferencesView+Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000147 /* SupadrivePreferencesView+Support.swift */; };
+		100000000000000000000236 /* SupadriveAppConfig+Load.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000148 /* SupadriveAppConfig+Load.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		100000000000000000000030 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Extensions;
+			dstSubfolderSpec = 1;
+			files = (
+				100000000000000000000004 /* SupadriveFilesystem.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		100000000000000000000031 /* Embed Finder Sync */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				100000000000000000000007 /* SupadriveFinderSync.appex in Embed Finder Sync */,
+			);
+			name = "Embed Finder Sync";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		100000000000000000000101 /* HostMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostMain.swift; sourceTree = "<group>"; };
+		100000000000000000000102 /* SupadriveFSKitExtensionProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveFSKitExtensionProbe.swift; sourceTree = "<group>"; };
+		100000000000000000000103 /* SupadriveFSKitProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveFSKitProbe.swift; sourceTree = "<group>"; };
+		100000000000000000000150 /* SupadriveFSKitTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveFSKitTypes.swift; sourceTree = "<group>"; };
+		100000000000000000000151 /* SupadriveFSKitPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveFSKitPath.swift; sourceTree = "<group>"; };
+		100000000000000000000152 /* SupadriveFSKitItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveFSKitItem.swift; sourceTree = "<group>"; };
+		100000000000000000000153 /* SupadriveFSKitVolume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveFSKitVolume.swift; sourceTree = "<group>"; };
+		100000000000000000000154 /* SupadriveFSKitFileSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveFSKitFileSystem.swift; sourceTree = "<group>"; };
+		100000000000000000000104 /* HostInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = HostInfo.plist; sourceTree = "<group>"; };
+		100000000000000000000105 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		100000000000000000000106 /* SupadriveFilesystem.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SupadriveFilesystem.entitlements; sourceTree = "<group>"; };
+		100000000000000000000107 /* Supadrive.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Supadrive.entitlements; sourceTree = "<group>"; };
+		100000000000000000000108 /* icon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = ../../../apps/desktop/resources/icon.icns; sourceTree = "<group>"; };
+		100000000000000000000109 /* SupadriveFinderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveFinderSync.swift; sourceTree = "<group>"; };
+		100000000000000000000110 /* FinderSync.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FinderSync.framework; path = System/Library/Frameworks/FinderSync.framework; sourceTree = SDKROOT; };
+		100000000000000000000111 /* SupadriveFinderSync-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "SupadriveFinderSync-Info.plist"; sourceTree = "<group>"; };
+		100000000000000000000112 /* SupadriveFinderSync.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SupadriveFinderSync.entitlements; sourceTree = "<group>"; };
+		100000000000000000000113 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = ../../../apps/desktop/resources/AppIcon.icon; sourceTree = "<group>"; };
+		100000000000000000000114 /* SupadriveProgressiveRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Extension/SupadriveProgressiveRead.swift; sourceTree = "<group>"; };
+		100000000000000000000115 /* SupadriveAccountBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveAccountBackend.swift; sourceTree = "<group>"; };
+		100000000000000000000116 /* SupadriveDashboardChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveDashboardChrome.swift; sourceTree = "<group>"; };
+		100000000000000000000117 /* SupadriveAccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveAccountView.swift; sourceTree = "<group>"; };
+		100000000000000000000118 /* SupadriveFilesystemApprovalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveFilesystemApprovalView.swift; sourceTree = "<group>"; };
+		100000000000000000000119 /* SupadrivePreferencesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadrivePreferencesView.swift; sourceTree = "<group>"; };
+		100000000000000000000120 /* SupadriveProductGuides.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveProductGuides.swift; sourceTree = "<group>"; };
+		100000000000000000000121 /* SupadriveSpotlightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveSpotlightView.swift; sourceTree = "<group>"; };
+		100000000000000000000122 /* SupadriveAppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveAppConfig.swift; sourceTree = "<group>"; };
+		100000000000000000000123 /* SupadriveRuntimeStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveRuntimeStatus.swift; sourceTree = "<group>"; };
+		100000000000000000000124 /* SupadriveHostDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveHostDiagnostics.swift; sourceTree = "<group>"; };
+		100000000000000000000125 /* SupadriveShareSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveShareSetupView.swift; sourceTree = "<group>"; };
+		100000000000000000000126 /* SupadriveHostSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveHostSupport.swift; sourceTree = "<group>"; };
+		100000000000000000000127 /* SupadriveStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveStatusView.swift; sourceTree = "<group>"; };
+		100000000000000000000128 /* SupadriveSpotlightChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveSpotlightChrome.swift; sourceTree = "<group>"; };
+		100000000000000000000129 /* SupadriveAppController+Menu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Menu.swift"; sourceTree = "<group>"; };
+		100000000000000000000130 /* SupadriveAppController+Spotlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Spotlight.swift"; sourceTree = "<group>"; };
+		100000000000000000000131 /* SupadriveAppController+Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Account.swift"; sourceTree = "<group>"; };
+		100000000000000000000132 /* SupadriveAppController+Setup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Setup.swift"; sourceTree = "<group>"; };
+		100000000000000000000133 /* SupadriveAppController+Support.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Support.swift"; sourceTree = "<group>"; };
+		100000000000000000000134 /* SupadriveCredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveCredentialStore.swift; sourceTree = "<group>"; };
+		100000000000000000000135 /* SupadriveProductCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveProductCheck.swift; sourceTree = "<group>"; };
+		100000000000000000000136 /* SupadriveAppController+Folder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Folder.swift"; sourceTree = "<group>"; };
+		100000000000000000000137 /* SupadriveAppController+Status.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Status.swift"; sourceTree = "<group>"; };
+		100000000000000000000138 /* SupadriveAppController+Runtime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Runtime.swift"; sourceTree = "<group>"; };
+		100000000000000000000139 /* SupadriveAppController+Windows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppController+Windows.swift"; sourceTree = "<group>"; };
+		100000000000000000000140 /* SupadriveWorkspaceShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveWorkspaceShare.swift; sourceTree = "<group>"; };
+		100000000000000000000141 /* SupadriveHostProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveHostProcess.swift; sourceTree = "<group>"; };
+		100000000000000000000142 /* SupadrivePackageIntegrity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadrivePackageIntegrity.swift; sourceTree = "<group>"; };
+		100000000000000000000149 /* SupadriveSupportSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupadriveSupportSnapshot.swift; sourceTree = "<group>"; };
+		100000000000000000000143 /* SupadriveAccountView+FirstRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAccountView+FirstRun.swift"; sourceTree = "<group>"; };
+		100000000000000000000144 /* SupadriveAccountView+Dashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAccountView+Dashboard.swift"; sourceTree = "<group>"; };
+		100000000000000000000145 /* SupadriveAccountView+Upload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAccountView+Upload.swift"; sourceTree = "<group>"; };
+		100000000000000000000146 /* SupadriveAccountView+Panels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAccountView+Panels.swift"; sourceTree = "<group>"; };
+		100000000000000000000147 /* SupadrivePreferencesView+Support.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadrivePreferencesView+Support.swift"; sourceTree = "<group>"; };
+		100000000000000000000148 /* SupadriveAppConfig+Load.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SupadriveAppConfig+Load.swift"; sourceTree = "<group>"; };
+		100000000000000000000201 /* Supadrive.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Supadrive.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		100000000000000000000202 /* SupadriveFilesystem.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SupadriveFilesystem.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		100000000000000000000203 /* SupadriveFinderSync.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SupadriveFinderSync.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		100000000000000000000040 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		100000000000000000000041 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		100000000000000000000043 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000008 /* FinderSync.framework in Frameworks */, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		100000000000000000000050 = {
+			isa = PBXGroup;
+			children = (
+				100000000000000000000101 /* HostMain.swift */,
+				100000000000000000000115 /* SupadriveAccountBackend.swift */,
+				100000000000000000000116 /* SupadriveDashboardChrome.swift */,
+				100000000000000000000117 /* SupadriveAccountView.swift */,
+				100000000000000000000118 /* SupadriveFilesystemApprovalView.swift */,
+				100000000000000000000119 /* SupadrivePreferencesView.swift */,
+				100000000000000000000120 /* SupadriveProductGuides.swift */,
+				100000000000000000000121 /* SupadriveSpotlightView.swift */,
+				100000000000000000000122 /* SupadriveAppConfig.swift */,
+				100000000000000000000123 /* SupadriveRuntimeStatus.swift */,
+				100000000000000000000124 /* SupadriveHostDiagnostics.swift */,
+				100000000000000000000125 /* SupadriveShareSetupView.swift */,
+				100000000000000000000126 /* SupadriveHostSupport.swift */,
+				100000000000000000000127 /* SupadriveStatusView.swift */,
+				100000000000000000000128 /* SupadriveSpotlightChrome.swift */,
+				100000000000000000000129 /* SupadriveAppController+Menu.swift */,
+				100000000000000000000130 /* SupadriveAppController+Spotlight.swift */,
+				100000000000000000000131 /* SupadriveAppController+Account.swift */,
+				100000000000000000000132 /* SupadriveAppController+Setup.swift */,
+				100000000000000000000133 /* SupadriveAppController+Support.swift */,
+				100000000000000000000136 /* SupadriveAppController+Folder.swift */,
+				100000000000000000000137 /* SupadriveAppController+Status.swift */,
+				100000000000000000000138 /* SupadriveAppController+Runtime.swift */,
+				100000000000000000000139 /* SupadriveAppController+Windows.swift */,
+				100000000000000000000140 /* SupadriveWorkspaceShare.swift */,
+				100000000000000000000141 /* SupadriveHostProcess.swift */,
+				100000000000000000000142 /* SupadrivePackageIntegrity.swift */,
+				100000000000000000000149 /* SupadriveSupportSnapshot.swift */,
+				100000000000000000000143 /* SupadriveAccountView+FirstRun.swift */,
+				100000000000000000000144 /* SupadriveAccountView+Dashboard.swift */,
+				100000000000000000000145 /* SupadriveAccountView+Upload.swift */,
+				100000000000000000000146 /* SupadriveAccountView+Panels.swift */,
+				100000000000000000000147 /* SupadrivePreferencesView+Support.swift */,
+				100000000000000000000148 /* SupadriveAppConfig+Load.swift */,
+				100000000000000000000134 /* SupadriveCredentialStore.swift */,
+				100000000000000000000135 /* SupadriveProductCheck.swift */,
+				100000000000000000000102 /* SupadriveFSKitExtensionProbe.swift */,
+				100000000000000000000103 /* SupadriveFSKitProbe.swift */,
+				100000000000000000000150 /* SupadriveFSKitTypes.swift */,
+				100000000000000000000151 /* SupadriveFSKitPath.swift */,
+				100000000000000000000152 /* SupadriveFSKitItem.swift */,
+				100000000000000000000153 /* SupadriveFSKitVolume.swift */,
+				100000000000000000000154 /* SupadriveFSKitFileSystem.swift */,
+				100000000000000000000114 /* SupadriveProgressiveRead.swift */,
+				100000000000000000000109 /* SupadriveFinderSync.swift */,
+				100000000000000000000104 /* HostInfo.plist */,
+				100000000000000000000105 /* Info.plist */,
+				100000000000000000000111 /* SupadriveFinderSync-Info.plist */,
+				100000000000000000000106 /* SupadriveFilesystem.entitlements */,
+				100000000000000000000107 /* Supadrive.entitlements */,
+				100000000000000000000112 /* SupadriveFinderSync.entitlements */,
+				100000000000000000000108 /* icon.icns */,
+				100000000000000000000113 /* AppIcon.icon */,
+				100000000000000000000110 /* FinderSync.framework */,
+				100000000000000000000051 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		100000000000000000000051 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				100000000000000000000201 /* Supadrive.app */,
+				100000000000000000000202 /* SupadriveFilesystem.appex */,
+				100000000000000000000203 /* SupadriveFinderSync.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		100000000000000000000060 /* Supadrive */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 100000000000000000000300 /* Build configuration list for PBXNativeTarget "Supadrive" */;
+			buildPhases = (
+				100000000000000000000070 /* Sources */,
+				100000000000000000000040 /* Frameworks */,
+				100000000000000000000042 /* Resources */,
+				100000000000000000000030 /* Embed App Extensions */,
+				100000000000000000000031 /* Embed Finder Sync */,
+			);
+			buildRules = ();
+			dependencies = (
+				100000000000000000000080 /* PBXTargetDependency */,
+				100000000000000000000082 /* PBXTargetDependency */,
+			);
+			name = Supadrive;
+			productName = Supadrive;
+			productReference = 100000000000000000000201 /* Supadrive.app */;
+			productType = "com.apple.product-type.application";
+		};
+		100000000000000000000061 /* SupadriveFilesystem */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 100000000000000000000301 /* Build configuration list for PBXNativeTarget "SupadriveFilesystem" */;
+			buildPhases = (
+				100000000000000000000071 /* Sources */,
+				100000000000000000000041 /* Frameworks */,
+				100000000000000000000044 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = SupadriveFilesystem;
+			productName = SupadriveFilesystem;
+			productReference = 100000000000000000000202 /* SupadriveFilesystem.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		100000000000000000000062 /* SupadriveFinderSync */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 100000000000000000000303 /* Build configuration list for PBXNativeTarget "SupadriveFinderSync" */;
+			buildPhases = (
+				100000000000000000000072 /* Sources */,
+				100000000000000000000043 /* Frameworks */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = SupadriveFinderSync;
+			productName = SupadriveFinderSync;
+			productReference = 100000000000000000000203 /* SupadriveFinderSync.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		100000000000000000000090 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2640;
+				LastUpgradeCheck = 2640;
+				TargetAttributes = {
+					100000000000000000000060 = {CreatedOnToolsVersion = 26.4.1; };
+					100000000000000000000061 = {CreatedOnToolsVersion = 26.4.1; };
+					100000000000000000000062 = {CreatedOnToolsVersion = 26.4.1; };
+				};
+			};
+			buildConfigurationList = 100000000000000000000302 /* Build configuration list for PBXProject "Supadrive" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, );
+			mainGroup = 100000000000000000000050;
+			productRefGroup = 100000000000000000000051 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				100000000000000000000060 /* Supadrive */,
+				100000000000000000000061 /* SupadriveFilesystem */,
+				100000000000000000000062 /* SupadriveFinderSync */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		100000000000000000000042 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000009 /* AppIcon.icon in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		100000000000000000000044 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000011 /* AppIcon.icon in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		100000000000000000000070 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000001 /* HostMain.swift in Sources */, 100000000000000000000012 /* SupadriveAccountBackend.swift in Sources */, 100000000000000000000013 /* SupadriveDashboardChrome.swift in Sources */, 100000000000000000000014 /* SupadriveAccountView.swift in Sources */, 100000000000000000000015 /* SupadriveFilesystemApprovalView.swift in Sources */, 100000000000000000000016 /* SupadrivePreferencesView.swift in Sources */, 100000000000000000000017 /* SupadriveProductGuides.swift in Sources */, 100000000000000000000018 /* SupadriveSpotlightView.swift in Sources */, 100000000000000000000210 /* SupadriveAppConfig.swift in Sources */, 100000000000000000000211 /* SupadriveRuntimeStatus.swift in Sources */, 100000000000000000000212 /* SupadriveHostDiagnostics.swift in Sources */, 100000000000000000000213 /* SupadriveShareSetupView.swift in Sources */, 100000000000000000000214 /* SupadriveHostSupport.swift in Sources */, 100000000000000000000215 /* SupadriveStatusView.swift in Sources */, 100000000000000000000216 /* SupadriveSpotlightChrome.swift in Sources */, 100000000000000000000217 /* SupadriveAppController+Menu.swift in Sources */, 100000000000000000000218 /* SupadriveAppController+Spotlight.swift in Sources */, 100000000000000000000219 /* SupadriveAppController+Account.swift in Sources */, 100000000000000000000220 /* SupadriveAppController+Setup.swift in Sources */, 100000000000000000000221 /* SupadriveAppController+Support.swift in Sources */, 100000000000000000000222 /* SupadriveCredentialStore.swift in Sources */, 100000000000000000000223 /* SupadriveProductCheck.swift in Sources */, 100000000000000000000224 /* SupadriveAppController+Folder.swift in Sources */, 100000000000000000000225 /* SupadriveAppController+Status.swift in Sources */, 100000000000000000000226 /* SupadriveAppController+Runtime.swift in Sources */, 100000000000000000000227 /* SupadriveAppController+Windows.swift in Sources */, 100000000000000000000228 /* SupadriveWorkspaceShare.swift in Sources */, 100000000000000000000229 /* SupadriveHostProcess.swift in Sources */, 100000000000000000000230 /* SupadrivePackageIntegrity.swift in Sources */, 100000000000000000000231 /* SupadriveAccountView+FirstRun.swift in Sources */, 100000000000000000000232 /* SupadriveAccountView+Dashboard.swift in Sources */, 100000000000000000000233 /* SupadriveAccountView+Upload.swift in Sources */, 100000000000000000000234 /* SupadriveAccountView+Panels.swift in Sources */, 100000000000000000000235 /* SupadrivePreferencesView+Support.swift in Sources */, 100000000000000000000236 /* SupadriveAppConfig+Load.swift in Sources */, 100000000000000000000237 /* SupadriveSupportSnapshot.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		100000000000000000000071 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000002 /* SupadriveFSKitExtensionProbe.swift in Sources */, 100000000000000000000003 /* SupadriveFSKitProbe.swift in Sources */, 100000000000000000000010 /* SupadriveProgressiveRead.swift in Sources */, 100000000000000000000250 /* SupadriveFSKitTypes.swift in Sources */, 100000000000000000000251 /* SupadriveFSKitPath.swift in Sources */, 100000000000000000000252 /* SupadriveFSKitItem.swift in Sources */, 100000000000000000000253 /* SupadriveFSKitVolume.swift in Sources */, 100000000000000000000254 /* SupadriveFSKitFileSystem.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		100000000000000000000072 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000006 /* SupadriveFinderSync.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		100000000000000000000080 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = 100000000000000000000061 /* SupadriveFilesystem */; targetProxy = 100000000000000000000081 /* PBXContainerItemProxy */; };
+		100000000000000000000082 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = 100000000000000000000062 /* SupadriveFinderSync */; targetProxy = 100000000000000000000083 /* PBXContainerItemProxy */; };
+/* End PBXTargetDependency section */
+
+/* Begin PBXContainerItemProxy section */
+		100000000000000000000081 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = 100000000000000000000090 /* Project object */; proxyType = 1; remoteGlobalIDString = 100000000000000000000061; remoteInfo = SupadriveFilesystem; };
+		100000000000000000000083 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = 100000000000000000000090 /* Project object */; proxyType = 1; remoteGlobalIDString = 100000000000000000000062; remoteInfo = SupadriveFinderSync; };
+/* End PBXContainerItemProxy section */
+
+/* Begin XCBuildConfiguration section */
+		100000000000000000000400 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = ("DEBUG=1", "$(inherited)", );
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		100000000000000000000401 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		100000000000000000000410 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Supadrive.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HostInfo.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaehyeongpark.supadrive;
+				PRODUCT_NAME = Supadrive;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		100000000000000000000411 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Supadrive.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HostInfo.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaehyeongpark.supadrive;
+				PRODUCT_NAME = Supadrive;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		100000000000000000000420 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = SupadriveFilesystem.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaehyeongpark.supadrive.filesystem;
+				PRODUCT_NAME = SupadriveFilesystem;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				WRAPPER_EXTENSION = appex;
+			};
+			name = Debug;
+		};
+		100000000000000000000421 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = SupadriveFilesystem.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaehyeongpark.supadrive.filesystem;
+				PRODUCT_NAME = SupadriveFilesystem;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				WRAPPER_EXTENSION = appex;
+			};
+			name = Release;
+		};
+		100000000000000000000430 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = SupadriveFinderSync.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "SupadriveFinderSync-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaehyeongpark.supadrive.finder;
+				PRODUCT_NAME = SupadriveFinderSync;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				WRAPPER_EXTENSION = appex;
+			};
+			name = Debug;
+		};
+		100000000000000000000431 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = SupadriveFinderSync.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = B9G2ULB279;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "SupadriveFinderSync-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaehyeongpark.supadrive.finder;
+				PRODUCT_NAME = SupadriveFinderSync;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				WRAPPER_EXTENSION = appex;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		100000000000000000000300 /* Build configuration list for PBXNativeTarget "Supadrive" */ = {isa = XCConfigurationList; buildConfigurations = (100000000000000000000410 /* Debug */, 100000000000000000000411 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		100000000000000000000301 /* Build configuration list for PBXNativeTarget "SupadriveFilesystem" */ = {isa = XCConfigurationList; buildConfigurations = (100000000000000000000420 /* Debug */, 100000000000000000000421 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		100000000000000000000302 /* Build configuration list for PBXProject "Supadrive" */ = {isa = XCConfigurationList; buildConfigurations = (100000000000000000000400 /* Debug */, 100000000000000000000401 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		100000000000000000000303 /* Build configuration list for PBXNativeTarget "SupadriveFinderSync" */ = {isa = XCConfigurationList; buildConfigurations = (100000000000000000000430 /* Debug */, 100000000000000000000431 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+/* End XCConfigurationList section */
+	};
+	rootObject = 100000000000000000000090 /* Project object */;
+}

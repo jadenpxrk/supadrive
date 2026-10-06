@@ -1,0 +1,586 @@
+import { createHash } from "node:crypto";
+import type { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
+
+import { createFileSpaceSchema, scheduleFileSpaceDeletionSchema } from "../contracts/account.js";
+import { thumbnailObjectKey } from "../contracts/thumbnails.js";
+import {
+  chunkIndexParamSchema,
+  chunkUploadGrantSchema,
+  completeChunkUploadSchema,
+  createFileSpaceItemLinkSchema,
+  createFileSpaceItemSchema,
+  deleteFileSpaceItemSchema,
+  fileSpaceChangesQuerySchema,
+  fileSpaceEventsQuerySchema,
+  finalizeFileUploadSchema,
+  prepareFileReplacementSchema,
+  publishPrioritySchema,
+  registerFileProviderPushTokenSchema,
+  restoreFileSpaceItemSchema,
+  updateFileSpaceItemSchema,
+} from "../contracts/files.js";
+import { jsonError } from "./errors.js";
+import { collectObjectGarbage } from "../services/object-garbage-collector.js";
+import { sessionTokenFromAuthorization } from "../store/account-store.js";
+import { progressiveChunkGeometry } from "../store/file-space-store.js";
+import type { SupadriveRouteContext } from "./app-context.js";
+import {
+  authorizedObjectIdentity,
+  bootstrapFileSpace,
+  chunkCommitResponse,
+  controlManifest,
+  cutoverPending,
+  fileSpaceScope,
+  mutationFingerprint,
+  progressiveUploadingResponse,
+  publishControlManifest,
+  uploadingResponse,
+  validatePriorityRequest,
+} from "./app-helpers.js";
+
+export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): void {
+  const {
+    config,
+    store,
+    emailSender,
+    googleAccountVerifier,
+    storageGrantIssuer,
+    fileSpaceObjectStore,
+    readiness,
+    now,
+    rateLimiter,
+    fileSpaceEvents,
+    fileProviderPushSender,
+    notifyCommittedRevision,
+    loginCodeAddressLimit,
+    loginCodeEmailLimit,
+    loginVerifyAddressLimit,
+    loginVerifyEmailLimit,
+  } = ctx;
+  app.on(["GET", "HEAD"], "/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/manifests/:target", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const target = context.req.param("target");
+      if (target !== "control" && target !== "priority") return context.notFound();
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const snapshot = await store.fileSpaceSnapshot(scope);
+      const body = JSON.stringify(target === "control" ? controlManifest(snapshot, grantContext) : { requests: [] });
+      context.header("Cache-Control", "private, no-store");
+      context.header("ETag", `"${createHash("sha256").update(body).digest("hex")}"`);
+      context.header("Content-Type", "application/json");
+      context.header("Content-Length", String(Buffer.byteLength(body)));
+      return context.req.method === "HEAD" ? context.body(null) : context.body(body);
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.get("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/items", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      return context.json(await store.fileSpaceSnapshot(scope));
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/items/:itemID/links", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const input = createFileSpaceItemLinkSchema.parse(await context.req.json().catch(() => ({})));
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const link = await store.createFileSpaceItemLink({
+        ...scope,
+        itemID: context.req.param("itemID"),
+        expiresAt: new Date(now().getTime() + input.expiresInSeconds * 1_000).toISOString(),
+      });
+      const origin = new URL(context.req.url).origin;
+      return context.json({ url: `${origin}/v1/links/${link.id}`, expiresAt: link.expiresAt, path: link.path }, 201);
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.get("/v1/links/:linkID", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const resolved = await store.resolveFileSpaceItemLink({
+        linkID: context.req.param("linkID"),
+        token,
+        now: now(),
+        storage: config.storage,
+      });
+      if (resolved.kind === "folder") {
+        return context.json({ kind: "folder", path: resolved.path });
+      }
+      const grant = await storageGrantIssuer.issue({
+        operation: "download",
+        bucket: resolved.bucket,
+        region: resolved.region,
+        endpointURL: resolved.endpointURL,
+        objectKey: resolved.objectKey,
+        versionID: resolved.objectVersionID,
+        etag: resolved.objectETag,
+        expiresAt: new Date(now().getTime() + 5 * 60 * 1_000).toISOString(),
+      });
+      return context.redirect(grant.url, 302);
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) {
+        return context.text("missing session token", 401);
+      }
+      const input = createFileSpaceSchema.parse(await context.req.json());
+      const created = await store.createFileSpace({
+        teamID: context.req.param("teamID"),
+        workspaceID: context.req.param("workspaceID"),
+        name: input.name,
+        deviceID: input.deviceID,
+        token,
+        now: now(),
+        storage: config.storage,
+      });
+      return context.json(created);
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.delete("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) {
+        return context.text("missing session token", 401);
+      }
+      const input = scheduleFileSpaceDeletionSchema.parse(await context.req.json());
+      const scheduled = await store.scheduleFileSpaceDeletion({
+        teamID: context.req.param("teamID"),
+        workspaceID: context.req.param("workspaceID"),
+        fileSpaceID: context.req.param("fileSpaceID"),
+        token,
+        now: now(),
+        storage: config.storage,
+        confirmationPhrase: input.confirmationPhrase,
+        code: input.code,
+      });
+      return context.json({ ok: true, purgeAt: scheduled.purgeAt });
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/cancel-deletion", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) {
+        return context.text("missing session token", 401);
+      }
+      await store.cancelFileSpaceDeletion({
+        teamID: context.req.param("teamID"),
+        workspaceID: context.req.param("workspaceID"),
+        fileSpaceID: context.req.param("fileSpaceID"),
+        token,
+        now: now(),
+        storage: config.storage,
+      });
+      return context.json({ ok: true });
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/items", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) {
+        return context.text("missing session token", 401);
+      }
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = createFileSpaceItemSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) {
+        return context.text("device not authorized", 403);
+      }
+      await store.assertItemWrite({ ...scope, itemID: input.parentItemID ?? null });
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const result = await store.createFileSpaceItem({
+        ...scope,
+        ...input,
+        parentItemID: input.parentItemID ?? null,
+        modifiedAt: input.modifiedAt ?? now().toISOString(),
+        objectPrefix: grantContext.appConfig.objectPrefix!,
+        requestFingerprint: mutationFingerprint("create-item", input.deviceID, context.req.param("fileSpaceID"), input),
+        ...(input.thumbnailJPEG ? { beforePublish: async (item) => {
+          const storage = grantContext.appConfig;
+          await fileSpaceObjectStore.putThumbnail({
+            bucket: storage.bucket!, region: storage.region!, endpointURL: storage.endpointURL,
+            objectKey: thumbnailObjectKey(storage.objectPrefix!, item.id, item.objectKey!),
+            body: Buffer.from(input.thumbnailJPEG!, "base64"),
+          });
+        } } : {}),
+      });
+      if (result.status === "uploading") {
+        if (result.revision !== undefined) {
+          await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+          await notifyCommittedRevision(scope, result.revision, input.deviceID);
+        }
+        if (result.upload.progressive && result.revision !== undefined) {
+          return context.json(progressiveUploadingResponse(result), 201);
+        }
+        return context.json(await uploadingResponse(storageGrantIssuer, grantContext, result), 201);
+      }
+      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+      await notifyCommittedRevision(scope, result.revision, input.deviceID);
+      return context.json(result, 201);
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/items/:itemID/uploads", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = prepareFileReplacementSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const result = await store.prepareFileReplacement({
+        ...scope,
+        ...input,
+        itemID: context.req.param("itemID"),
+        modifiedAt: input.modifiedAt ?? now().toISOString(),
+        objectPrefix: grantContext.appConfig.objectPrefix!,
+        requestFingerprint: mutationFingerprint("replace-file", input.deviceID, context.req.param("itemID"), input),
+      });
+      if (result.status === "committed") {
+        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+        await notifyCommittedRevision(scope, result.revision, input.deviceID);
+        return context.json(result);
+      }
+      if (result.upload.progressive && result.revision !== undefined) {
+        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+        await notifyCommittedRevision(scope, result.revision, input.deviceID);
+        return context.json(progressiveUploadingResponse(result), 201);
+      }
+      return context.json(await uploadingResponse(storageGrantIssuer, grantContext, result), 201);
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/uploads/:uploadID/chunks", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = chunkUploadGrantSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const upload = await store.pendingFileUpload({ ...scope, uploadID: context.req.param("uploadID") });
+      const geometry = progressiveChunkGeometry(upload, input.index);
+      const grant = await storageGrantIssuer.issue({
+        operation: "upload",
+        bucket: grantContext.appConfig.bucket!,
+        region: grantContext.appConfig.region!,
+        endpointURL: grantContext.appConfig.endpointURL,
+        objectKey: geometry.key,
+        contentType: upload.item.contentType,
+        contentLength: geometry.length,
+        expiresAt: new Date(now().getTime() + 15 * 60 * 1_000).toISOString(),
+      });
+      return context.json({
+        uploadID: upload.id,
+        chunk: { index: geometry.index, offset: geometry.offset, length: geometry.length },
+        method: grant.method,
+        url: grant.url,
+        headers: grant.headers,
+        objectKey: grant.objectKey,
+        expiresAt: grant.expiresAt,
+      });
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/uploads/:uploadID/chunks/:chunkIndex/complete", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = completeChunkUploadSchema.parse(await context.req.json());
+      const index = chunkIndexParamSchema.parse(context.req.param("chunkIndex"));
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const uploadID = context.req.param("uploadID");
+      const requestFingerprint = mutationFingerprint("complete-chunk", input.deviceID, `${uploadID}/${index}`, input);
+      const replay = await store.completedChunkUpload({ ...scope, idempotencyKey: input.idempotencyKey, requestFingerprint });
+      if (replay) {
+        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+        await notifyCommittedRevision(scope, replay.revision, input.deviceID);
+        return context.json(chunkCommitResponse(replay));
+      }
+      const upload = await store.pendingFileUpload({ ...scope, uploadID });
+      const geometry = progressiveChunkGeometry(upload, index);
+      await fileSpaceObjectStore.verifyUploadedObject({
+        bucket: grantContext.appConfig.bucket!,
+        region: grantContext.appConfig.region!,
+        endpointURL: grantContext.appConfig.endpointURL,
+        objectKey: geometry.key,
+        expectedSizeBytes: geometry.length,
+      });
+      const result = await store.completeChunkUpload({
+        ...scope,
+        uploadID: upload.id,
+        index,
+        idempotencyKey: input.idempotencyKey,
+        requestFingerprint,
+      });
+      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+      await notifyCommittedRevision(scope, result.revision, input.deviceID);
+      return context.json(chunkCommitResponse(result));
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/uploads/:uploadID/finalize", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = finalizeFileUploadSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const requestFingerprint = mutationFingerprint("finalize-upload", input.deviceID, context.req.param("uploadID"), input);
+      const replay = await store.finalizedFileUpload({ ...scope, idempotencyKey: input.idempotencyKey, requestFingerprint });
+      if (replay) {
+        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+        await notifyCommittedRevision(scope, replay.revision, input.deviceID);
+        return context.json(replay);
+      }
+      const upload = await store.pendingFileUpload({ ...scope, uploadID: context.req.param("uploadID") });
+      // Progressive uploads are verified chunk-by-chunk; the store re-checks
+      // that every expected chunk is present before committing the finalize.
+      const identity = upload.progressive ? undefined : await fileSpaceObjectStore.verifyUploadedObject({
+        bucket: grantContext.appConfig.bucket!,
+        region: grantContext.appConfig.region!,
+        endpointURL: grantContext.appConfig.endpointURL,
+        objectKey: upload.objectKey,
+        expectedSizeBytes: upload.expectedSizeBytes,
+      });
+      const result = await store.finalizeFileUpload({
+        ...scope,
+        uploadID: upload.id,
+        idempotencyKey: input.idempotencyKey,
+        baseRevision: input.baseRevision,
+        identity,
+        requestFingerprint,
+      });
+      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+      await notifyCommittedRevision(scope, result.revision, input.deviceID);
+      return context.json(result);
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.patch("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/items/:itemID", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = updateFileSpaceItemSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const result = await store.updateFileSpaceItem({
+        ...scope, ...input, itemID: context.req.param("itemID"), modifiedAt: now().toISOString(),
+        requestFingerprint: mutationFingerprint("update-item", input.deviceID, context.req.param("itemID"), input),
+      });
+      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+      await notifyCommittedRevision(scope, result.revision, input.deviceID);
+      return context.json(result);
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/items/:itemID/delete", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = deleteFileSpaceItemSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const result = await store.deleteFileSpaceItem({
+        ...scope, ...input, itemID: context.req.param("itemID"),
+        requestFingerprint: mutationFingerprint("delete-item", input.deviceID, context.req.param("itemID"), input),
+      });
+      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+      await notifyCommittedRevision(scope, result.revision, input.deviceID);
+      return context.json(result);
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/items/:itemID/restore", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const input = restoreFileSpaceItemSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const result = await store.restoreFileSpaceItem({
+        ...scope, ...input, itemID: context.req.param("itemID"),
+        requestFingerprint: mutationFingerprint("restore-item", input.deviceID, context.req.param("itemID"), input),
+      });
+      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+      await notifyCommittedRevision(scope, result.revision, input.deviceID);
+      return context.json(result);
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.get("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/trash", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const scope = fileSpaceScope(context, token, now(), config.storage);
+      return context.json(await store.fileSpaceTrash(scope));
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/trash/empty", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const scope = fileSpaceScope(context, token, now(), config.storage);
+      const result = await store.emptyFileSpaceTrash(scope);
+      await collectObjectGarbage(store, fileSpaceObjectStore, scope.fileSpaceID);
+      return context.json(result);
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.get("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/changes", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const query = fileSpaceChangesQuerySchema.parse(context.req.query());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      const imported = await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      if (imported) {
+        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
+        const snapshot = await store.fileSpaceSnapshot(scope);
+        await notifyCommittedRevision(scope, snapshot.revision);
+      }
+      return context.json(await store.fileSpaceChanges({ ...scope, ...query }));
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.get("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/events", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const query = fileSpaceEventsQuerySchema.parse(context.req.query());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const subscription = fileSpaceEvents.subscribe(scope.fileSpaceID);
+      return streamSSE(context, async (stream) => {
+        let lastRevision = query.after;
+        stream.onAbort(() => subscription.close());
+        try {
+          const current = await store.fileSpaceChanges({ ...scope, after: lastRevision, limit: 1 });
+          if (current.revision > lastRevision) {
+            lastRevision = current.revision;
+            await stream.writeSSE({
+              event: "revision",
+              id: String(lastRevision),
+              data: JSON.stringify({ fileSpaceID: scope.fileSpaceID, revision: lastRevision, emittedAt: now().toISOString() }),
+              retry: 1_000,
+            });
+          }
+          while (!stream.aborted) {
+            const event = await subscription.next(15_000);
+            if (!event) {
+              if (!stream.aborted) await stream.writeSSE({ event: "heartbeat", data: "{}" });
+              continue;
+            }
+            if (event.revision <= lastRevision) continue;
+            lastRevision = event.revision;
+            await stream.writeSSE({ event: "revision", id: String(event.revision), data: JSON.stringify(event), retry: 1_000 });
+          }
+        } finally {
+          subscription.close();
+        }
+      });
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/push-tokens", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      const input = registerFileProviderPushTokenSchema.parse(await context.req.json());
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      await store.registerFileProviderPushToken({ ...scope, ...input });
+      return context.json({ registered: true });
+    } catch (error) { return jsonError(context, error); }
+  });
+
+  app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/priority-requests", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) return context.text("missing session token", 401);
+      if (config.allowLegacyStorageUploads) return cutoverPending(context);
+      const raw = await context.req.text();
+      if (Buffer.byteLength(raw) > 256 * 1024) return context.json({ error: "priority manifest is too large", code: "invalid_request" }, 413);
+      const input = publishPrioritySchema.parse(JSON.parse(raw));
+      if (input.request.requestingDeviceID !== input.deviceID) return context.json({ error: "requesting device does not match", code: "invalid_request" }, 400);
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const grantContext = await store.storageGrantContext(scope);
+      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      if (!grantContext.appConfig.bucket || !grantContext.appConfig.region || !grantContext.appConfig.priorityKey) throw new Error("priority storage is not configured");
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const snapshot = await store.fileSpaceSnapshot(scope);
+      validatePriorityRequest(snapshot.items, input.request);
+      const requestFingerprint = mutationFingerprint("publish-priority", input.deviceID, scope.fileSpaceID, input);
+      const claim = await store.claimPriorityPublication({ ...scope, idempotencyKey: input.idempotencyKey, requestFingerprint, request: input.request });
+      if (claim.status === "new") {
+        try {
+          await fileSpaceObjectStore.mergePriorityRequests({
+            bucket: grantContext.appConfig.bucket, region: grantContext.appConfig.region,
+            endpointURL: grantContext.appConfig.endpointURL, objectKey: grantContext.appConfig.priorityKey,
+            requests: claim.requests,
+          });
+        } catch (error) {
+          await store.releasePriorityPublication({ ...scope, idempotencyKey: input.idempotencyKey, requestFingerprint });
+          throw error;
+        }
+      }
+      return context.json({ status: "accepted", idempotencyKey: input.idempotencyKey, requestID: input.request.requestID }, claim.status === "new" ? 201 : 200);
+    } catch (error) { return jsonError(context, error); }
+  });
+}

@@ -1,0 +1,52 @@
+name: SupadriveMobile
+options:
+  bundleIdPrefix: app.supadrive
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: B9G2ULB279
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: 0.1.0
+targets:
+  SupadriveMobile:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Core
+      # `resources:` is not an XcodeGen target key, so the asset catalog only
+      # reaches the bundle when it is listed as a source.
+      - Resources
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Supadrive
+        UILaunchScreen: {}
+        SupadriveKeychainAccessGroup: "$(AppIdentifierPrefix)app.supadrive.mobile.shared"
+        SupadriveAPIBaseURL: "$(SUPADRIVE_API_BASE_URL)"
+    entitlements:
+      path: App/SupadriveMobile.entitlements
+      properties:
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)app.supadrive.mobile.shared"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.supadrive.mobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      # Every configuration targets staging for now; change a config's value to point it elsewhere.
+      configs:
+        Debug:
+          SUPADRIVE_API_BASE_URL: https://api.staging.supadrive.app
+        Release:
+          SUPADRIVE_API_BASE_URL: https://api.staging.supadrive.app
+schemes:
+  SupadriveMobile:
+    build:
+      targets:
+        SupadriveMobile: all
+    run:
+      config: Debug

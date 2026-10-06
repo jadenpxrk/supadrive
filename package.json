@@ -1,0 +1,14 @@
+{
+  "name": "supadrive",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.13.1",
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "dev:desktop": "pnpm --filter supadrive-desktop dev",
+    "lint": "pnpm -r --if-present lint",
+    "package:windows-app": "powershell -ExecutionPolicy Bypass -File scripts/package_supadrive_windows_app.ps1",
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck"
+  }
+}

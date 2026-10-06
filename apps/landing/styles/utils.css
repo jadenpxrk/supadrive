@@ -1,0 +1,78 @@
+@utility glass-1 {
+  @apply border-border bg-card border;
+}
+@utility glass-2 {
+  @apply border-border bg-card border;
+}
+@utility glass-3 {
+  @apply border-border bg-muted border;
+}
+@utility glass-4 {
+  @apply border-input bg-background border;
+}
+@utility glass-5 {
+  @apply border-input bg-background border;
+}
+
+@utility fade-x {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 25%,
+    black 75%,
+    transparent 100%
+  );
+}
+@utility fade-y {
+  mask-image: linear-gradient(
+    to top,
+    transparent 0%,
+    black 25%,
+    black 75%,
+    transparent 100%
+  );
+}
+@utility fade-top {
+  mask-image: linear-gradient(to bottom, transparent 0%, black 35%);
+}
+@utility fade-bottom {
+  mask-image: linear-gradient(to top, transparent 0%, black 35%);
+}
+@utility fade-top-lg {
+  mask-image: linear-gradient(to bottom, transparent 15%, black 100%);
+}
+@utility fade-bottom-lg {
+  mask-image: linear-gradient(to top, transparent 15%, black 100%);
+}
+@utility fade-left {
+  mask-image: linear-gradient(to right, transparent 0%, black 35%);
+}
+@utility fade-right {
+  mask-image: linear-gradient(to left, transparent 0%, black 35%);
+}
+@utility fade-left-lg {
+  mask-image: linear-gradient(to right, transparent 15%, black 100%);
+}
+@utility fade-right-lg {
+  mask-image: linear-gradient(to left, transparent 15%, black 100%);
+}
+
+@utility line-y {
+  @apply border-border;
+  border-width: 0 var(--line-width, 0);
+}
+
+@utility line-x {
+  @apply border-border;
+  border-width: var(--line-width, 0) 0;
+}
+
+@utility line-b {
+  @apply border-border;
+  border-width: 0 0 var(--line-width, 0);
+}
+
+@utility line-t {
+  @apply border-border;
+  border-width: var(--line-width, 0) 0;
+}

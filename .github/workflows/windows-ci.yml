@@ -1,0 +1,264 @@
+name: Windows CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "codex/**"
+
+jobs:
+  desktop-node:
+    name: Desktop Node tests
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test desktop
+        run: pnpm --filter supadrive-desktop test
+
+      - name: Typecheck desktop
+        run: pnpm --filter supadrive-desktop typecheck
+
+      - name: Test API
+        run: pnpm --filter @supadrive/api test
+
+      - name: Typecheck API
+        run: pnpm --filter @supadrive/api typecheck
+
+      - name: Typecheck landing
+        run: pnpm --filter @supadrive/landing typecheck
+
+  go:
+    name: Go tests
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: runtime/go.mod
+
+      - name: Test Go
+        run: go -C runtime test ./...
+
+  winfsp-mount:
+    name: WinFsp mount end to end
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: runtime/go.mod
+
+      - name: Test WinFsp mount
+        shell: pwsh
+        run: ./scripts/windows/Test-SupadriveWinFspMount.ps1
+
+      - name: Upload mount logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winfsp-mount-logs
+          path: ${{ runner.temp }}/supadrive-winfsp/*.log
+
+  api-mount:
+    name: API-backed Space mount end to end
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: runtime/go.mod
+
+      - name: Test API-backed Space mount
+        shell: pwsh
+        run: ./scripts/windows/Test-SupadriveApiMount.ps1
+
+      - name: Upload API mount logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-mount-logs
+          path: ${{ runner.temp }}/supadrive-api-mount/*.log
+
+  windows-app:
+    name: Build Supadrive Windows app
+    runs-on: windows-latest
+    needs:
+      - desktop-node
+      - go
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: runtime/go.mod
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Download pinned WinFsp installer
+        shell: pwsh
+        run: |
+          $pin = Get-Content -Raw "scripts/windows_winfsp_pin.json" | ConvertFrom-Json
+          $out = Join-Path $env:RUNNER_TEMP $pin.filename
+          Invoke-WebRequest $pin.url -OutFile $out
+          . ./scripts/windows/SupadriveCiCommon.ps1
+          $actual = Get-FileSha256Upper $out
+          $expected = ([string]$pin.sha256).ToUpperInvariant()
+          if ($actual -ne $expected) {
+            throw "WinFsp installer SHA256 mismatch. expected=$expected actual=$actual"
+          }
+          "SUPADRIVE_WINFSP_INSTALLER=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SUPADRIVE_WINFSP_SHA256=$expected" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build Supadrive app
+        env:
+          SUPADRIVE_PACKAGED_API_BASE_URL: https://api.staging.supadrive.app
+        run: pnpm package:windows-app
+
+      - name: Upload Supadrive app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Supadrive-Windows-${{ github.sha }}
+          path: |
+            dist/SupadriveWindows/Supadrive.exe
+            dist/SupadriveWindows/commit.txt
+          if-no-files-found: error
+
+  installer:
+    name: Install and uninstall Supadrive
+    runs-on: windows-latest
+    needs: windows-app
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Supadrive app
+        uses: actions/download-artifact@v4
+        with:
+          name: Supadrive-Windows-${{ github.sha }}
+          path: ${{ runner.temp }}/supadrive-installer-artifact
+
+      - name: Test Supadrive installer
+        shell: pwsh
+        run: ./scripts/windows/Test-SupadriveInstaller.ps1 -InstallerPath "$env:RUNNER_TEMP/supadrive-installer-artifact/Supadrive.exe"
+
+      - name: Upload installer logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-logs
+          path: ${{ runner.temp }}/supadrive-installer/*.log
+
+  desktop-ui:
+    name: Desktop app UI end to end
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: runtime/go.mod
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Download pinned WinFsp installer
+        shell: pwsh
+        run: |
+          $pin = Get-Content -Raw "scripts/windows_winfsp_pin.json" | ConvertFrom-Json
+          $out = Join-Path $env:RUNNER_TEMP $pin.filename
+          Invoke-WebRequest $pin.url -OutFile $out
+          . ./scripts/windows/SupadriveCiCommon.ps1
+          $actual = Get-FileSha256Upper $out
+          $expected = ([string]$pin.sha256).ToUpperInvariant()
+          if ($actual -ne $expected) {
+            throw "WinFsp installer SHA256 mismatch. expected=$expected actual=$actual"
+          }
+          "SUPADRIVE_WINFSP_INSTALLER=$out" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SUPADRIVE_WINFSP_SHA256=$expected" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build Supadrive app for local API
+        env:
+          SUPADRIVE_PACKAGED_API_BASE_URL: http://127.0.0.1:8080
+        run: pnpm package:windows-app
+
+      - name: Test installed desktop UI
+        shell: pwsh
+        run: ./scripts/windows/Test-SupadriveDesktopUi.ps1 -InstallerPath ./dist/SupadriveWindows/Supadrive.exe
+
+      - name: Upload desktop UI diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ui-diagnostics
+          path: |
+            ${{ runner.temp }}/supadrive-desktop-ui/*.log
+            ${{ runner.temp }}/supadrive-desktop-ui/playwright/**/*.zip
+            ${{ runner.temp }}/supadrive-desktop-ui/playwright/**/*.png

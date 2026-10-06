@@ -1,0 +1,37 @@
+services:
+  - type: web
+    runtime: docker
+    name: supadrive-api
+    region: virginia
+    plan: free
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    domains:
+      - api.supadrive.app
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "8080"
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SUPADRIVE_API_RETURN_LOGIN_CODES
+        value: "0"
+      - key: SUPADRIVE_SESSION_TTL_SECONDS
+        value: "2592000"
+      - key: SUPADRIVE_STORAGE_BUCKET
+        sync: false
+      - key: SUPADRIVE_STORAGE_REGION
+        value: us-east-1
+      - key: SUPADRIVE_STORAGE_PREFIX
+        value: tenants
+      - key: SUPADRIVE_EMAIL_PROVIDER
+        value: resend
+      - key: SUPADRIVE_EMAIL_FROM
+        value: Supadrive <no-reply@supadrive.app>
+      - key: EMAIL_PROVIDER_API_KEY
+        sync: false

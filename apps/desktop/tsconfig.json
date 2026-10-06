@@ -1,0 +1,12 @@
+{
+  "extends": "@supadrive/tsconfig/react.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/renderer/src/*"]
+    },
+    "allowJs": false,
+    "types": ["node", "vitest/globals"]
+  },
+  "include": ["src", "electron.vite.config.ts", "vitest.config.ts", "e2e", "playwright.config.ts"]
+}

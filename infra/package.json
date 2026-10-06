@@ -1,0 +1,27 @@
+{
+  "name": "@supadrive/infra",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "deploy": "cdk deploy SupadriveStaging --profile supadrive",
+    "deploy:windows-bench": "cdk deploy SupadriveWindowsBench --profile supadrive",
+    "diff": "cdk diff SupadriveStaging --profile supadrive",
+    "diff:windows-bench": "cdk diff SupadriveWindowsBench --profile supadrive",
+    "synth": "cdk synth SupadriveStaging",
+    "synth:windows-bench": "cdk synth SupadriveWindowsBench",
+    "test": "vitest run test/supadrive-staging-stack.test.ts test/supadrive-windows-bench-stack.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.261.0",
+    "constructs": "^10.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.37",
+    "aws-cdk": "^2.1132.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.16"
+  }
+}

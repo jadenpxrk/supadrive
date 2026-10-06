@@ -1,0 +1,32 @@
+.codex/
+.build/
+build/
+dist/
+node_modules/
+.pnpm-store/
+.DS_Store
+.env
+.env.*
+!.env.example
+*.provisionprofile
+*.mobileprovision
+AuthKey_*.p8
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.gradle/
+local.properties
+.agents/
+AGENTS.local.md
+docs/local/
+skills-lock.json
+.serena/
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+infra/cdk.context.json
+
+# Go build cache from local runtime tooling
+runtime/.gocache/
+# Local Darwin helper binary from `go build`
+runtime/supadrive-folder

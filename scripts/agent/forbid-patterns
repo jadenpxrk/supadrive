@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+fail=0
+
+fail_with() {
+  printf '%s\n' "$1" >&2
+  fail=1
+}
+
+forbid_literal() {
+  local literal="$1"
+  local file="$2"
+  local message="$3"
+
+  if [[ -f "$file" ]] && /usr/bin/grep -Fq -- "$literal" "$file"; then
+    fail_with "$message"
+  fi
+}
+
+if tracked="$(git ls-files -- .serena .claude .cursor .codex .agents docs/local AGENTS.local.md infra/cdk.context.json ':(glob)**/CLAUDE.md' ':(glob)**/CLAUDE.local.md' ':(glob)**/skills-lock.json')" && [[ -n "$tracked" ]]; then
+  fail_with "local agent config or private docs are tracked; untrack them:
+$tracked"
+fi
+
+if [[ -d apps/desktop/src/renderer/src/components/ui ]]; then
+  fail_with "desktop-local UI components are forbidden, use packages/ui"
+fi
+
+if rg -n "from ['\\\"].*(components/ui|@/components/ui)" apps/desktop/src >/dev/null 2>&1; then
+  fail_with "desktop imports from local components/ui, use @supadrive/ui"
+fi
+
+desktop_renderer="apps/desktop/src/renderer/src"
+while IFS= read -r -d '' desktop_file; do
+  forbid_literal "Workspace setup" "$desktop_file" "desktop UI should not show setup step chrome"
+  forbid_literal "current step" "$desktop_file" "desktop UI should not expose current-step labels"
+  forbid_literal "Step " "$desktop_file" "desktop UI should not show onboarding step labels"
+  forbid_literal "steps" "$desktop_file" "desktop UI should not show onboarding step counts"
+  forbid_literal "ProductXXX" "$desktop_file" "placeholder ProductXXX naming is forbidden"
+done < <(find "$desktop_renderer" -type f \( -name '*.ts' -o -name '*.tsx' \) -print0)
+
+exit "$fail"

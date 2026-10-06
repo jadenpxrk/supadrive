@@ -1,0 +1,54 @@
+name: macOS CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "codex/**"
+
+jobs:
+  checks:
+    name: Tests and typecheck
+    runs-on: macos-26
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: runtime/go.mod
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Forbid patterns
+        run: ./scripts/agent/forbid-patterns
+
+      - name: Test API
+        run: pnpm --filter @supadrive/api test
+
+      - name: Typecheck API
+        run: pnpm --filter @supadrive/api typecheck
+
+      - name: Test desktop
+        run: pnpm --filter supadrive-desktop test
+
+      - name: Typecheck desktop
+        run: pnpm --filter supadrive-desktop typecheck
+
+      - name: Test Go
+        run: go -C runtime test ./...
+
+      - name: Check FSKit SDK
+        run: ./scripts/check_fskit_sdk.sh
