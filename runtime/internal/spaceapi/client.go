@@ -13,7 +13,10 @@ import (
 	"strings"
 )
 
-var ErrUnsupported = errors.New("spaceapi: unsupported operation")
+var (
+	ErrUnsupported = errors.New("spaceapi: unsupported operation")
+	ErrFileLocked  = errors.New("spaceapi: file is locked")
+)
 
 type Backend interface {
 	KeyMe(ctx context.Context) (*AccessKeyMe, error)
@@ -202,6 +205,86 @@ func (c *Client) PrepareSlab(ctx context.Context, sizeBytes int64, branch string
 
 func (c *Client) EncryptionKey(ctx context.Context) (*EncryptionKeyInfo, error) {
 	return doJSON[EncryptionKeyInfo](c, ctx, http.MethodGet, "/v1/files/encryption/key", nil, nil)
+}
+
+func (c *Client) EncryptionKeyVersion(ctx context.Context, version int) (*EncryptionKeyInfo, error) {
+	var q url.Values
+	if version > 0 {
+		q = url.Values{"version": {strconv.Itoa(version)}}
+	}
+	return doJSON[EncryptionKeyInfo](c, ctx, http.MethodGet, "/v1/files/encryption/key", q, nil)
+}
+
+func (c *Client) DownloadToWriter(ctx context.Context, rawURL string, dst io.Writer) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return 0, parseAPIError(resp)
+	}
+	return io.Copy(dst, resp.Body)
+}
+
+func (c *Client) AcquireLock(ctx context.Context, in AcquireFileLockRequest) (*FileLockRecord, *FileLockConflict, error) {
+	buf, err := json.Marshal(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, "/v1/files/locks/acquire", nil, bytes.NewReader(buf))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		var body struct {
+			Code     string            `json:"code"`
+			Conflict *FileLockConflict `json:"conflict"`
+		}
+		if json.Unmarshal(raw, &body) == nil && body.Code == "file_locked" {
+			return nil, body.Conflict, ErrFileLocked
+		}
+		return nil, nil, &APIError{StatusCode: resp.StatusCode, Code: body.Code, Message: strings.TrimSpace(string(raw))}
+	}
+	if resp.StatusCode >= 300 {
+		return nil, nil, parseAPIError(resp)
+	}
+	var out AcquireFileLockResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, nil, err
+	}
+	return out.Lock, nil, nil
+}
+
+func (c *Client) ReleaseLock(ctx context.Context, req ReleaseFileLockRequest) (bool, error) {
+	out, err := doJSON[ReleaseFileLockResponse](c, ctx, http.MethodPost, "/v1/files/locks/release", nil, req)
+	if err != nil {
+		return false, err
+	}
+	return out.Released, nil
+}
+
+func (c *Client) ListLocks(ctx context.Context, path, branch string) ([]FileLockRecord, error) {
+	q := url.Values{"path": {path}}
+	if branch != "" {
+		q.Set("branch", branch)
+	}
+	out, err := doJSON[ListFileLocksResponse](c, ctx, http.MethodGet, "/v1/files/locks", q, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out.Locks, nil
 }
 
 func (c *Client) PutPresigned(ctx context.Context, grant *UploadGrant, reader io.Reader, size int64) error {

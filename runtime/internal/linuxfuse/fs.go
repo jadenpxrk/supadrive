@@ -56,11 +56,12 @@ func Mount(_ context.Context, engine *posixfs.Engine, mountpoint string, opts Mo
 	entryTimeout := time.Second
 	attrTimeout := time.Second
 	mountOpts := fuse.MountOptions{
-		FsName:     fsName,
-		Name:       "supadrive",
-		AllowOther: opts.AllowOther,
-		Debug:      opts.Debug,
-		MaxWrite:   128 * 1024,
+		FsName:      fsName,
+		Name:        "supadrive",
+		AllowOther:  opts.AllowOther,
+		Debug:       opts.Debug,
+		MaxWrite:    128 * 1024,
+		EnableLocks: true,
 	}
 	if opts.ReadOnly || engine.ReadOnly() {
 		mountOpts.Options = append(mountOpts.Options, "ro")
@@ -154,21 +155,25 @@ type node struct {
 }
 
 var (
-	_ fs.NodeLookuper    = (*node)(nil)
-	_ fs.NodeGetattrer   = (*node)(nil)
-	_ fs.NodeSetattrer   = (*node)(nil)
-	_ fs.NodeReaddirer   = (*node)(nil)
-	_ fs.NodeCreater     = (*node)(nil)
-	_ fs.NodeOpener      = (*node)(nil)
-	_ fs.NodeMkdirer     = (*node)(nil)
-	_ fs.NodeUnlinker    = (*node)(nil)
-	_ fs.NodeRmdirer     = (*node)(nil)
-	_ fs.NodeRenamer     = (*node)(nil)
-	_ fs.NodeSymlinker   = (*node)(nil)
-	_ fs.NodeReadlinker  = (*node)(nil)
-	_ fs.NodeStatfser    = (*node)(nil)
-	_ fs.NodeLinker      = (*node)(nil)
-	_ fs.NodeOnForgetter = (*node)(nil)
+	_ fs.NodeLookuper      = (*node)(nil)
+	_ fs.NodeGetattrer     = (*node)(nil)
+	_ fs.NodeSetattrer     = (*node)(nil)
+	_ fs.NodeReaddirer     = (*node)(nil)
+	_ fs.NodeCreater       = (*node)(nil)
+	_ fs.NodeOpener        = (*node)(nil)
+	_ fs.NodeMkdirer       = (*node)(nil)
+	_ fs.NodeUnlinker      = (*node)(nil)
+	_ fs.NodeRmdirer       = (*node)(nil)
+	_ fs.NodeRenamer       = (*node)(nil)
+	_ fs.NodeSymlinker     = (*node)(nil)
+	_ fs.NodeReadlinker    = (*node)(nil)
+	_ fs.NodeStatfser      = (*node)(nil)
+	_ fs.NodeLinker        = (*node)(nil)
+	_ fs.NodeOnForgetter   = (*node)(nil)
+	_ fs.NodeGetxattrer    = (*node)(nil)
+	_ fs.NodeSetxattrer    = (*node)(nil)
+	_ fs.NodeListxattrer   = (*node)(nil)
+	_ fs.NodeRemovexattrer = (*node)(nil)
 )
 
 func (n *node) OnForget() {
@@ -340,6 +345,24 @@ func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, _
 	return nil, toErrno(err)
 }
 
+func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
+	size, err := n.engine.Getxattr(ctx, n.ino, attr, dest)
+	return uint32(size), toErrno(err)
+}
+
+func (n *node) Setxattr(ctx context.Context, attr string, data []byte, flags uint32) syscall.Errno {
+	return toErrno(n.engine.Setxattr(ctx, n.ino, attr, data, flags))
+}
+
+func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
+	size, err := n.engine.Listxattr(ctx, n.ino, dest)
+	return uint32(size), toErrno(err)
+}
+
+func (n *node) Removexattr(ctx context.Context, attr string) syscall.Errno {
+	return toErrno(n.engine.Removexattr(ctx, n.ino, attr))
+}
+
 type fileHandle struct {
 	engine *posixfs.Engine
 	id     uint64
@@ -351,7 +374,31 @@ var (
 	_ fs.FileFlusher  = (*fileHandle)(nil)
 	_ fs.FileFsyncer  = (*fileHandle)(nil)
 	_ fs.FileReleaser = (*fileHandle)(nil)
+	_ fs.FileGetlker  = (*fileHandle)(nil)
+	_ fs.FileSetlker  = (*fileHandle)(nil)
+	_ fs.FileSetlkwer = (*fileHandle)(nil)
 )
+
+func toEngineLock(lk *fuse.FileLock) posixfs.FileLock {
+	return posixfs.FileLock{Start: lk.Start, End: lk.End, Type: lk.Typ, PID: lk.Pid}
+}
+
+func (h *fileHandle) Getlk(ctx context.Context, owner uint64, lk *fuse.FileLock, _ uint32, out *fuse.FileLock) syscall.Errno {
+	conflict, err := h.engine.Getlk(context.WithoutCancel(ctx), h.id, owner, toEngineLock(lk))
+	if err != nil {
+		return toErrno(err)
+	}
+	*out = fuse.FileLock{Start: conflict.Start, End: conflict.End, Typ: conflict.Type, Pid: conflict.PID}
+	return 0
+}
+
+func (h *fileHandle) Setlk(ctx context.Context, owner uint64, lk *fuse.FileLock, _ uint32) syscall.Errno {
+	return toErrno(h.engine.Setlk(context.WithoutCancel(ctx), h.id, owner, toEngineLock(lk), false))
+}
+
+func (h *fileHandle) Setlkw(ctx context.Context, owner uint64, lk *fuse.FileLock, _ uint32) syscall.Errno {
+	return toErrno(h.engine.Setlk(ctx, h.id, owner, toEngineLock(lk), true))
+}
 
 func (h *fileHandle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	data, err := h.engine.Read(context.WithoutCancel(ctx), h.id, off, len(dest))

@@ -124,6 +124,7 @@ func (s *slabFakeBackend) FinalizeUpload(_ context.Context, uploadID string, _ s
 	fi.item.ObjectKey = objKey
 	fi.item.SizeBytes = &sz
 	fi.item.Encrypted = s.lastPrepareReq.Encrypted
+	fi.item.DekVersion = s.lastPrepareReq.DekVersion
 	fi.data = up.data
 	s.changes[len(s.changes)-1].Item = &fi.item
 	cp := fi.item
@@ -159,6 +160,7 @@ func (s *slabFakeBackend) Batch(_ context.Context, _ string, ops []spaceapi.Batc
 		fi.item.SlabLength = cloneInt64Ptr(op.Length)
 		fi.item.Encrypted = op.Encrypted
 		fi.item.EncryptionIV = op.EncryptionIV
+		fi.item.DekVersion = op.DekVersion
 		s.changes[len(s.changes)-1].Item = &fi.item
 		cp := fi.item
 		results = append(results, spaceapi.BatchOpResult{

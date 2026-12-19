@@ -167,6 +167,33 @@ sys.exit(1)
 PY
 }
 
+verify_manifest() {
+  local manifest="$1"
+  local base="$2"
+  local timeout_s="$3"
+  python3 - "$manifest" "$base" "$timeout_s" <<'PY'
+import hashlib, json, os, sys, time
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    expected = json.load(f)
+base = sys.argv[2]
+deadline = time.monotonic() + float(sys.argv[3])
+for name, digest in sorted(expected.items()):
+    path = os.path.join(base, name)
+    while True:
+        try:
+            with open(path, "rb") as f:
+                got = hashlib.sha256(f.read()).hexdigest()
+            if got == digest:
+                break
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            raise SystemExit(f"readback timeout or mismatch for {path}")
+        time.sleep(0.05)
+print(f"verified {len(expected)} files byte-for-byte on {base}")
+PY
+}
+
 verify_s3_ciphertext() {
   local key="$1"
   local space_path="$2"
@@ -273,27 +300,7 @@ with open(manifest_path, "w", encoding="utf-8") as f:
 PY
 sync
 
-python3 - "$SLAB_MANIFEST" <<'PY'
-import hashlib, json, os, sys, time
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    expected = json.load(f)
-base = "/mnt/agent-2/slab-test"
-deadline = time.monotonic() + 15.0
-for name, digest in sorted(expected.items()):
-    path = os.path.join(base, name)
-    while True:
-        try:
-            with open(path, "rb") as f:
-                got = hashlib.sha256(f.read()).hexdigest()
-            if got == digest:
-                break
-        except OSError:
-            pass
-        if time.monotonic() >= deadline:
-            raise SystemExit(f"slab readback timeout or mismatch for {name}")
-        time.sleep(0.05)
-print(f"verified {len(expected)} slab files byte-for-byte on /mnt/agent-2")
-PY
+verify_manifest "$SLAB_MANIFEST" /mnt/agent-2/slab-test 15
 
 STAT_JSON="$(curl -fsS -H "Authorization: Bearer ${MAIN_KEY}" "${API}/v1/files/stat?path=/slab-test/file-00.bin")"
 SLAB_OFF="$(printf '%s' "$STAT_JSON" | jq -r '.item.slabOffset')"
@@ -351,7 +358,87 @@ mkdir -p /mnt/agent-1/repo
 )
 sync
 
-step "2c. O(1) COW branching, conflict detection, and landing"
+step "2c. POSIX xattr, cross-mount advisory locks, and concurrent group-commit fsync"
+python3 - <<'PY'
+import errno, os
+path = "/mnt/agent-1/xattr-test.txt"
+with open(path, "w", encoding="utf-8") as f:
+    f.write("xattr-payload")
+name = "user.supadrive.tag"
+os.setxattr(path, name, b"alpha")
+assert os.getxattr(path, name) == b"alpha", "getxattr mismatch"
+assert name in os.listxattr(path), "listxattr missing attribute"
+os.removexattr(path, name)
+try:
+    os.getxattr(path, name)
+except OSError as exc:
+    assert exc.errno == errno.ENODATA, f"expected ENODATA, got {exc.errno}"
+else:
+    raise SystemExit("getxattr succeeded after removexattr")
+print("verified setxattr, getxattr, listxattr, removexattr, and ENODATA")
+PY
+
+printf 'lock-payload' > /mnt/agent-1/lock-test.txt
+fsync_path /mnt/agent-1/lock-test.txt
+wait_for_content /mnt/agent-2/lock-test.txt 'lock-payload' 10000 >/dev/null
+python3 - <<'PY'
+import fcntl, os, subprocess, sys, time
+probe = """
+import fcntl, os, sys
+fd = os.open("/mnt/agent-2/lock-test.txt", os.O_RDWR)
+try:
+    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError as exc:
+    print(f"blocked errno={exc.errno}")
+    sys.exit(3)
+fcntl.lockf(fd, fcntl.LOCK_UN)
+print("acquired")
+"""
+def run_probe():
+    return subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
+holder = os.open("/mnt/agent-1/lock-test.txt", os.O_RDWR)
+fcntl.lockf(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+result = run_probe()
+if result.returncode != 3:
+    raise SystemExit(f"agent-2 acquired a lock held by agent-1: rc={result.returncode} out={result.stdout!r} err={result.stderr!r}")
+fcntl.lockf(holder, fcntl.LOCK_UN)
+deadline = time.monotonic() + 10.0
+while True:
+    result = run_probe()
+    if result.returncode == 0:
+        break
+    if time.monotonic() >= deadline:
+        raise SystemExit(f"agent-2 never acquired after agent-1 released: {result.stdout!r} {result.stderr!r}")
+    time.sleep(0.1)
+os.close(holder)
+print("verified cross-mount advisory lock exclusion and handoff")
+PY
+
+FSYNC_MANIFEST="${TMP_DIR}/fsync-group-sha256.json"
+python3 - "$FSYNC_MANIFEST" <<'PY'
+import concurrent.futures, hashlib, json, os, sys
+base = "/mnt/agent-1/fsync-group"
+os.makedirs(base, exist_ok=True)
+def write_one(i):
+    name = f"f-{i:02d}.bin"
+    data = f"fsync-group-{i:02d}-".encode("ascii") * 200
+    fd = os.open(os.path.join(base, name), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return name, hashlib.sha256(data).hexdigest()
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    results = dict(pool.map(write_one, range(16)))
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(results, f)
+PY
+verify_manifest "$FSYNC_MANIFEST" /mnt/agent-2/fsync-group 15
+
+step "2d. O(1) COW branching, conflict detection, and landing"
 supadrive branch create --api "$API" --key "$MAIN_KEY" feat-a
 start_mount "$MAIN_KEY" /mnt/feat-a feat-a --branch feat-a
 wait_for_content /mnt/feat-a/sse-test.txt "$SSE_V1" 10000 >/dev/null
@@ -380,7 +467,7 @@ wait_for_content /mnt/agent-1/branch-only.txt "$BRANCH_ONLY" 10000 >/dev/null
 wait_for_content /mnt/agent-1/sse-test.txt "$BRANCH_SSE" 10000 >/dev/null
 echo "confirmed source_wins land propagated to main"
 
-step "2d. File versions and revert"
+step "2e. File versions and revert"
 VERSIONS_JSON="$(supadrive versions --api "$API" --key "$MAIN_KEY" --json /sse-test.txt)"
 VERSION_COUNT="$(printf '%s' "$VERSIONS_JSON" | jq '.versions | length')"
 (( VERSION_COUNT >= 2 )) || fail "expected >= 2 versions for /sse-test.txt, got ${VERSION_COUNT}"
@@ -389,7 +476,7 @@ REVERTED_CONTENT="$(curl -fsSL -H "Authorization: Bearer ${MAIN_KEY}" "${API}/v1
 [[ "$REVERTED_CONTENT" == "$SSE_V1" ]] || fail "reverted content mismatch: got '${REVERTED_CONTENT}', want '${SSE_V1}'"
 echo "confirmed version count=${VERSION_COUNT} and revert to version 1"
 
-step "2e. Live Linux FUSE benchmarks"
+step "2f. Live Linux FUSE benchmarks"
 mkdir -p /mnt/agent-1/bench /mnt/agent-1/compile-bench
 supadrive-bench --dir /mnt/agent-1/bench --files 100 --threads 4 --size 4096
 compile-bench.sh /mnt/agent-1/compile-bench 8
@@ -426,6 +513,25 @@ wait_for_sha256 /mnt/enc-2/large.bin "$LARGE_SHA" 15000
 verify_s3_ciphertext "$ENC_KEY" "/small.txt" "$SMALL_PAYLOAD"
 verify_s3_ciphertext "$ENC_KEY" "/large.bin" "$LARGE_MARKER"
 echo "verified managed_kms decrypt matches SHA-256 on /mnt/enc-2"
+
+step "3a. Live KMS key rotation across mounts"
+ROTATE_RESP="$(api_json POST "/v1/teams/${TEAM_ID}/workspaces/${WORKSPACE_ID}/file-spaces/${ENC_SPACE_ID}/encryption/rotate" "$SESSION_TOKEN" '{}')"
+[[ "$(printf '%s' "$ROTATE_RESP" | jq -r '.dekVersion')" == "2" ]] || fail "expected dekVersion 2 after rotation, got: ${ROTATE_RESP}"
+start_mount "$ENC_KEY" /mnt/enc-3 enc-3
+
+POST_ROTATE_PAYLOAD="managed-kms-post-rotate-$$"
+printf '%s' "$POST_ROTATE_PAYLOAD" > /mnt/enc-3/post-rotate.txt
+fsync_path /mnt/enc-3/post-rotate.txt
+POST_ROTATE_SHA="$(printf '%s' "$POST_ROTATE_PAYLOAD" | sha256sum | awk '{print $1}')"
+verify_s3_ciphertext "$ENC_KEY" "/post-rotate.txt" "$POST_ROTATE_PAYLOAD"
+POST_ROTATE_DEK="$(curl -fsS -H "Authorization: Bearer ${ENC_KEY}" "${API}/v1/files/stat?path=/post-rotate.txt" | jq -r '.item.dekVersion')"
+[[ "$POST_ROTATE_DEK" == "2" ]] || fail "expected /post-rotate.txt stamped dekVersion 2, got ${POST_ROTATE_DEK}"
+
+for mp in /mnt/enc-2 /mnt/enc-3; do
+  wait_for_sha256 "${mp}/small.txt" "$SMALL_SHA" 10000
+  wait_for_sha256 "${mp}/post-rotate.txt" "$POST_ROTATE_SHA" 10000
+done
+echo "verified DEK v1 and v2 objects decrypt on mounts started before and after rotation"
 
 step "4. Space 3: strict-e2ee (client-side encryption, zero server plaintext)"
 E2EE_KEY="$(supadrive keygen)"

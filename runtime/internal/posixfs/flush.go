@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"time"
 
 	"supadrive/internal/crypto"
@@ -24,6 +26,14 @@ type slabPreparer interface {
 	PrepareSlab(ctx context.Context, sizeBytes int64, branch string) (*spaceapi.SlabGrant, error)
 }
 
+type streamDownloader interface {
+	DownloadToWriter(ctx context.Context, rawURL string, dst io.Writer) (int64, error)
+}
+
+type encryptionKeyFetcher interface {
+	EncryptionKeyVersion(ctx context.Context, version int) (*spaceapi.EncryptionKeyInfo, error)
+}
+
 type eventSubscriber interface {
 	SubscribeEvents(ctx context.Context, afterRev int64, branch string, onRevision func(int64)) error
 }
@@ -36,6 +46,7 @@ type slabRef struct {
 	contentSha256 string
 	encrypted     bool
 	encryptionIV  string
+	dekVersion    int
 }
 
 type opKind int
@@ -65,9 +76,11 @@ type dirtyOp struct {
 }
 
 type preparedOp struct {
-	raw   dirtyOp
-	bytes []byte
-	large bool
+	raw      dirtyOp
+	bytes    []byte
+	filePath string
+	size     int64
+	large    bool
 }
 
 func (e *Engine) enqueueLocked(op dirtyOp) uint64 {
@@ -151,27 +164,85 @@ func (e *Engine) flushLoop() {
 }
 
 func (e *Engine) FlushAll(ctx context.Context) error {
+	return e.syncQueue(ctx, false)
+}
+
+func queueFlushedLocked(queue []dirtyOp, targetSeq uint64) bool {
+	return len(queue) == 0 || queue[0].seq > targetSeq
+}
+
+func (e *Engine) syncQueue(ctx context.Context, group bool) error {
 	e.mu.Lock()
-	var targetSeq uint64
-	for _, item := range e.queue {
-		if item.seq > targetSeq {
-			targetSeq = item.seq
-		}
-	}
-	e.mu.Unlock()
-	if targetSeq == 0 {
+	if len(e.queue) == 0 {
+		e.mu.Unlock()
 		return nil
 	}
-	return e.flushUpTo(ctx, targetSeq)
+	targetSeq := e.queue[len(e.queue)-1].seq
+	for !queueFlushedLocked(e.queue, targetSeq) {
+		if e.flushing {
+			done := e.flushDone
+			e.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			e.mu.Lock()
+			err := e.lastFlushErr
+			if err != nil && !queueFlushedLocked(e.queue, targetSeq) &&
+				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				e.mu.Unlock()
+				return err
+			}
+			continue
+		}
+		done := make(chan struct{})
+		e.flushing = true
+		e.flushDone = done
+		e.mu.Unlock()
+
+		err := e.leadFlush(ctx, group)
+
+		e.mu.Lock()
+		e.lastFlushErr = err
+		e.flushing = false
+		close(done)
+		if err != nil {
+			e.mu.Unlock()
+			return err
+		}
+		group = false
+	}
+	e.mu.Unlock()
+	return nil
+}
+
+func (e *Engine) leadFlush(ctx context.Context, group bool) error {
+	if group && e.opts.FsyncGroupWindow > 0 {
+		timer := time.NewTimer(e.opts.FsyncGroupWindow)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-e.stopCh:
+			timer.Stop()
+		}
+	}
+	e.mu.Lock()
+	if len(e.queue) == 0 {
+		e.mu.Unlock()
+		return nil
+	}
+	drainTarget := e.queue[len(e.queue)-1].seq
+	e.mu.Unlock()
+	return e.flushUpTo(ctx, drainTarget)
 }
 
 func (e *Engine) flushUpTo(ctx context.Context, targetSeq uint64) error {
-	e.flushMu.Lock()
-	defer e.flushMu.Unlock()
-
 	for {
 		e.mu.Lock()
-		if len(e.queue) == 0 || e.queue[0].seq > targetSeq {
+		if queueFlushedLocked(e.queue, targetSeq) {
 			e.mu.Unlock()
 			return nil
 		}
@@ -189,12 +260,27 @@ func (e *Engine) flushUpTo(ctx context.Context, targetSeq uint64) error {
 					batch = append(batch, prep)
 					continue
 				}
+				prep.raw.gen = n.writeGen
+				if !e.hasEncryption() && n.cache.localPath != "" && n.size > uint64(e.opts.InlineMaxBytes) {
+					if len(batch) > 0 {
+						break
+					}
+					filePath, size, err := n.cache.snapshotToFile()
+					if err != nil {
+						e.mu.Unlock()
+						return mapError(err)
+					}
+					prep.filePath = filePath
+					prep.size = size
+					prep.large = true
+					batch = append(batch, prep)
+					break
+				}
 				data, err := n.cache.snapshot()
 				if err != nil {
 					e.mu.Unlock()
 					return mapError(err)
 				}
-				prep.raw.gen = n.writeGen
 				prep.bytes = data
 				if len(data) > e.opts.InlineMaxBytes {
 					if len(batch) > 0 {
@@ -228,14 +314,23 @@ func (e *Engine) flushUpTo(ctx context.Context, targetSeq uint64) error {
 			return execErr
 		}
 		e.removeCompletedOpsLocked(batch)
+		e.evictCacheLocked(nil)
 		e.mu.Unlock()
 	}
+}
+
+func dekVersionPtr(v int) *int {
+	if v <= 0 {
+		return nil
+	}
+	return &v
 }
 
 func (e *Engine) flushBatch(ctx context.Context, batch []preparedOp) error {
 	slabRefs := make(map[int]slabRef)
 	fallbackLarge := make(map[int]bool)
 
+	dek, dekVer := e.currentDek()
 	if preparer, ok := e.opts.Backend.(slabPreparer); ok {
 		encrypted := e.hasEncryption()
 		var putIndices []int
@@ -288,12 +383,13 @@ func (e *Engine) flushBatch(ctx context.Context, batch []preparedOp) error {
 					}
 					if encrypted {
 						aad := fmt.Sprintf("%s:%s:%d", e.opts.FileSpaceID, grant.ObjectKey, offset)
-						enc, err := crypto.EncryptEnvelope(e.opts.EncryptionKey, plain, aad)
+						enc, err := crypto.EncryptEnvelope(dek, plain, aad)
 						if err != nil {
 							return err
 						}
 						ref.length = int64(len(enc))
 						ref.encrypted = true
+						ref.dekVersion = dekVer
 						ref.encryptionIV = base64.StdEncoding.EncodeToString(enc[crypto.MagicLength : crypto.MagicLength+crypto.IVLength])
 						buf.Write(enc)
 					} else {
@@ -421,6 +517,7 @@ func (e *Engine) flushBatch(ctx context.Context, batch []preparedOp) error {
 					Mode:          p.raw.mode,
 					Encrypted:     ref.encrypted,
 					EncryptionIV:  ref.encryptionIV,
+					DekVersion:    dekVersionPtr(ref.dekVersion),
 					Mkdirs:        true,
 				})
 			} else {
@@ -463,6 +560,9 @@ func (e *Engine) flushBatch(ctx context.Context, batch []preparedOp) error {
 }
 
 func (e *Engine) flushLargePut(ctx context.Context, p preparedOp) error {
+	if p.filePath != "" {
+		defer os.Remove(p.filePath)
+	}
 	remotePath, err := e.encodeRemotePath(p.raw.path)
 	if err != nil {
 		return err
@@ -472,6 +572,9 @@ func (e *Engine) flushLargePut(ctx context.Context, p preparedOp) error {
 		ct = "application/octet-stream"
 	}
 	plainSize := int64(len(p.bytes))
+	if p.filePath != "" {
+		plainSize = p.size
+	}
 	req := spaceapi.PrepareUploadRequest{
 		Path:        remotePath,
 		SizeBytes:   plainSize,
@@ -481,31 +584,45 @@ func (e *Engine) flushLargePut(ctx context.Context, p preparedOp) error {
 		Branch:      e.opts.Branch,
 	}
 	encrypted := e.hasEncryption()
+	dek, dekVer := e.currentDek()
 	if encrypted {
 		encSize := plainSize + int64(crypto.EncryptedOverhead)
 		sha := sha256.Sum256(p.bytes)
 		req.Encrypted = true
 		req.EncryptedSizeBytes = &encSize
 		req.ContentSha256 = hex.EncodeToString(sha[:])
+		req.DekVersion = dekVersionPtr(dekVer)
 	}
 	grant, err := e.opts.Backend.PrepareUpload(ctx, req)
 	if err != nil {
 		return err
 	}
-	payload := p.bytes
-	if encrypted {
-		aad := fmt.Sprintf("%s:%s", e.opts.FileSpaceID, grant.ObjectKey)
-		payload, err = crypto.EncryptEnvelope(e.opts.EncryptionKey, p.bytes, aad)
+	var body io.Reader = bytes.NewReader(p.bytes)
+	bodySize := plainSize
+	if p.filePath != "" {
+		f, err := os.Open(p.filePath)
 		if err != nil {
 			return err
 		}
+		defer f.Close()
+		body = f
+	} else if encrypted {
+		aad := fmt.Sprintf("%s:%s", e.opts.FileSpaceID, grant.ObjectKey)
+		payload, err := crypto.EncryptEnvelope(dek, p.bytes, aad)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(payload)
+		bodySize = int64(len(payload))
 	}
-	if err := e.opts.Backend.PutPresigned(ctx, grant, bytes.NewReader(payload), int64(len(payload))); err != nil {
+	if err := e.opts.Backend.PutPresigned(ctx, grant, body, bodySize); err != nil {
 		return err
 	}
-	committed, err := e.opts.Backend.FinalizeUpload(ctx, grant.UploadID, spaceapi.FinalizeUploadRequest{
-		Branch: e.opts.Branch,
-	})
+	finalizeReq := spaceapi.FinalizeUploadRequest{Branch: e.opts.Branch}
+	if encrypted {
+		finalizeReq.DekVersion = dekVersionPtr(dekVer)
+	}
+	committed, err := e.opts.Backend.FinalizeUpload(ctx, grant.UploadID, finalizeReq)
 	if err != nil {
 		return err
 	}
@@ -559,6 +676,7 @@ func (e *Engine) applyFlushResultLocked(op dirtyOp, item *spaceapi.FileSpaceItem
 			n.slabOffset = cloneInt64Ptr(item.SlabOffset)
 			n.slabLength = cloneInt64Ptr(item.SlabLength)
 			n.encrypted = item.Encrypted
+			n.dekVersion = itemDekVersion(*item)
 		}
 		if item.Kind == "file" {
 			n.hasRemoteContent = true
@@ -663,97 +781,97 @@ func (e *Engine) PollChanges(ctx context.Context) error {
 
 	e.mu.Lock()
 	var invalidations []Invalidation
-		if resp.SnapshotRequired {
-			for _, n := range e.nodes {
-				if n.kind == "folder" && !isProvisionalID(n.itemID) {
-					n.hydrated = false
-				}
-				if !n.dirty && !isProvisionalID(n.itemID) {
-					if n.kind == "file" {
-						n.cache.remove()
-					}
-					invalidations = append(invalidations, Invalidation{Ino: n.ino, ParentIno: n.parentIno, Name: n.name})
-				}
+	if resp.SnapshotRequired {
+		for _, n := range e.nodes {
+			if n.kind == "folder" && !isProvisionalID(n.itemID) {
+				n.hydrated = false
 			}
-		} else {
-			targetBranch := e.opts.Branch
-			if targetBranch == "" {
-				targetBranch = "main"
-			}
-			for _, ch := range resp.Changes {
-				if ch.Revision <= e.lastRevision {
-					continue
+			if !n.dirty && !isProvisionalID(n.itemID) {
+				if n.kind == "file" {
+					e.dropCacheLocked(n)
 				}
-				switch ch.Operation {
-				case "upsert":
-					if ch.Item == nil {
-						continue
-					}
-					chBranch := ch.Item.BranchID
-					if chBranch == "" {
-						chBranch = "main"
-					}
-					if chBranch != targetBranch {
-						e.lastRevision = ch.Revision
-						continue
-					}
-					parentIno := RootIno
-					if ch.Item.ParentItemID != nil && *ch.Item.ParentItemID != "" {
-						if pIno, ok := e.itemIDToIno[*ch.Item.ParentItemID]; ok {
-							parentIno = pIno
-						} else {
-							for _, n := range e.nodes {
-								if n.kind == "folder" && !isProvisionalID(n.itemID) {
-									n.hydrated = false
-								}
-							}
-							continue
-						}
-					}
-					parent := e.nodes[parentIno]
-					if parent != nil && parent.kind == "folder" {
-						parent.hydrated = false
-					}
-					decodedName := e.decodeRemoteName(ch.Item.Name)
-					if existingIno, ok := e.itemIDToIno[ch.Item.ID]; ok {
-						if existing := e.nodes[existingIno]; existing != nil && !existing.dirty {
-							itemCopy := *ch.Item
-							itemCopy.Name = decodedName
-							e.upsertItemLocked(parentIno, itemCopy)
-							invalidations = append(invalidations, Invalidation{Ino: existingIno, ParentIno: parentIno, Name: decodedName})
-						}
-					} else {
-						invalidations = append(invalidations, Invalidation{ParentIno: parentIno, Name: decodedName})
-					}
-				case "delete":
-					if existingIno, ok := e.itemIDToIno[ch.ItemID]; ok {
-						existing := e.nodes[existingIno]
-						if existing == nil || existing.dirty {
-							continue
-						}
-						parentIno := existing.parentIno
-						oldName := existing.name
-						if parent, ok := e.nodes[parentIno]; ok {
-							key := e.nameKey(oldName)
-							if parent.children[key] == existingIno {
-								delete(parent.children, key)
-								delete(parent.childNames, key)
-							}
-							parent.hydrated = false
-						}
-						existing.unlinked = true
-						existing.parentIno = 0
-						if existing.openHandles == 0 {
-							existing.cache.remove()
-							delete(e.nodes, existingIno)
-							delete(e.itemIDToIno, ch.ItemID)
-						}
-						invalidations = append(invalidations, Invalidation{Ino: existingIno, ParentIno: parentIno, Name: oldName})
-					}
-				}
-				e.lastRevision = ch.Revision
+				invalidations = append(invalidations, Invalidation{Ino: n.ino, ParentIno: n.parentIno, Name: n.name})
 			}
 		}
+	} else {
+		targetBranch := e.opts.Branch
+		if targetBranch == "" {
+			targetBranch = "main"
+		}
+		for _, ch := range resp.Changes {
+			if ch.Revision <= e.lastRevision {
+				continue
+			}
+			switch ch.Operation {
+			case "upsert":
+				if ch.Item == nil {
+					continue
+				}
+				chBranch := ch.Item.BranchID
+				if chBranch == "" {
+					chBranch = "main"
+				}
+				if chBranch != targetBranch {
+					e.lastRevision = ch.Revision
+					continue
+				}
+				parentIno := RootIno
+				if ch.Item.ParentItemID != nil && *ch.Item.ParentItemID != "" {
+					if pIno, ok := e.itemIDToIno[*ch.Item.ParentItemID]; ok {
+						parentIno = pIno
+					} else {
+						for _, n := range e.nodes {
+							if n.kind == "folder" && !isProvisionalID(n.itemID) {
+								n.hydrated = false
+							}
+						}
+						continue
+					}
+				}
+				parent := e.nodes[parentIno]
+				if parent != nil && parent.kind == "folder" {
+					parent.hydrated = false
+				}
+				decodedName := e.decodeRemoteName(ch.Item.Name)
+				if existingIno, ok := e.itemIDToIno[ch.Item.ID]; ok {
+					if existing := e.nodes[existingIno]; existing != nil && !existing.dirty {
+						itemCopy := *ch.Item
+						itemCopy.Name = decodedName
+						e.upsertItemLocked(parentIno, itemCopy)
+						invalidations = append(invalidations, Invalidation{Ino: existingIno, ParentIno: parentIno, Name: decodedName})
+					}
+				} else {
+					invalidations = append(invalidations, Invalidation{ParentIno: parentIno, Name: decodedName})
+				}
+			case "delete":
+				if existingIno, ok := e.itemIDToIno[ch.ItemID]; ok {
+					existing := e.nodes[existingIno]
+					if existing == nil || existing.dirty {
+						continue
+					}
+					parentIno := existing.parentIno
+					oldName := existing.name
+					if parent, ok := e.nodes[parentIno]; ok {
+						key := e.nameKey(oldName)
+						if parent.children[key] == existingIno {
+							delete(parent.children, key)
+							delete(parent.childNames, key)
+						}
+						parent.hydrated = false
+					}
+					existing.unlinked = true
+					existing.parentIno = 0
+					if existing.openHandles == 0 {
+						e.dropCacheLocked(existing)
+						delete(e.nodes, existingIno)
+						delete(e.itemIDToIno, ch.ItemID)
+					}
+					invalidations = append(invalidations, Invalidation{Ino: existingIno, ParentIno: parentIno, Name: oldName})
+				}
+			}
+			e.lastRevision = ch.Revision
+		}
+	}
 	if resp.Revision > e.lastRevision {
 		e.lastRevision = resp.Revision
 	}

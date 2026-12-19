@@ -19,9 +19,7 @@ var cacheFileSeq atomic.Uint64
 
 func (c *nodeCache) setBytes(ino uint64, data []byte) error {
 	if c.cacheDir != "" {
-		if c.localPath == "" {
-			c.localPath = filepath.Join(c.cacheDir, fmt.Sprintf("ino-%d-%d", ino, cacheFileSeq.Add(1)))
-		}
+		c.ensurePath(ino)
 		if err := os.WriteFile(c.localPath, data, 0o600); err != nil {
 			return err
 		}
@@ -34,6 +32,43 @@ func (c *nodeCache) setBytes(ino uint64, data []byte) error {
 	c.memData = copied
 	c.loaded = true
 	return nil
+}
+
+func (c *nodeCache) ensurePath(ino uint64) {
+	if c.localPath == "" {
+		c.localPath = filepath.Join(c.cacheDir, fmt.Sprintf("ino-%d-%d", ino, cacheFileSeq.Add(1)))
+	}
+}
+
+func (c *nodeCache) adopt(ino uint64, srcPath string) error {
+	c.ensurePath(ino)
+	if err := os.Rename(srcPath, c.localPath); err != nil {
+		return err
+	}
+	c.memData = nil
+	c.loaded = true
+	return nil
+}
+
+func (c *nodeCache) snapshotToFile() (string, int64, error) {
+	src, err := os.Open(c.localPath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer src.Close()
+	dst, err := os.CreateTemp(c.cacheDir, "upload-*")
+	if err != nil {
+		return "", 0, err
+	}
+	size, err := io.Copy(dst, src)
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(dst.Name())
+		return "", 0, err
+	}
+	return dst.Name(), size, nil
 }
 
 func (c *nodeCache) readAt(off int64, length int) ([]byte, error) {
@@ -73,9 +108,7 @@ func (c *nodeCache) writeAt(ino uint64, off int64, data []byte) (uint64, error) 
 		return 0, fmt.Errorf("negative write offset")
 	}
 	if c.cacheDir != "" {
-		if c.localPath == "" {
-			c.localPath = filepath.Join(c.cacheDir, fmt.Sprintf("ino-%d-%d", ino, cacheFileSeq.Add(1)))
-		}
+		c.ensurePath(ino)
 		f, err := os.OpenFile(c.localPath, os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			return 0, err
@@ -104,9 +137,7 @@ func (c *nodeCache) writeAt(ino uint64, off int64, data []byte) (uint64, error) 
 
 func (c *nodeCache) truncate(ino uint64, newSize uint64) error {
 	if c.cacheDir != "" {
-		if c.localPath == "" {
-			c.localPath = filepath.Join(c.cacheDir, fmt.Sprintf("ino-%d-%d", ino, cacheFileSeq.Add(1)))
-		}
+		c.ensurePath(ino)
 		f, err := os.OpenFile(c.localPath, os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			return err

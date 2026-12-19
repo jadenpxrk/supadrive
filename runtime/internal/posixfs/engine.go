@@ -2,6 +2,8 @@ package posixfs
 
 import (
 	"context"
+	crand "crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -16,13 +18,15 @@ import (
 )
 
 const (
-	RootIno               uint64 = 1
-	DefaultFlushInterval         = 50 * time.Millisecond
-	DefaultPollInterval          = 2 * time.Second
-	DefaultMaxBatchOps           = 100
-	DefaultInlineMaxBytes        = 256 * 1024
-	DefaultCacheReadLimit        = 4 * 1024 * 1024
-	treePageLimit                = 1000
+	RootIno                 uint64 = 1
+	DefaultFlushInterval           = 50 * time.Millisecond
+	DefaultPollInterval            = 2 * time.Second
+	DefaultMaxBatchOps             = 100
+	DefaultInlineMaxBytes          = 256 * 1024
+	DefaultCacheReadLimit          = 4 * 1024 * 1024
+	DefaultFsyncGroupWindow        = 5 * time.Millisecond
+	DefaultMaxCacheBytes    int64  = 512 * 1024 * 1024
+	treePageLimit                  = 1000
 )
 
 type Options struct {
@@ -42,6 +46,10 @@ type Options struct {
 	InlineMaxBytes int
 	UID            uint32
 	GID            uint32
+
+	EncryptionKeyVersion int
+	FsyncGroupWindow     time.Duration
+	MaxCacheBytes        int64
 }
 
 type Attr struct {
@@ -124,6 +132,10 @@ type node struct {
 	hasRemoteContent bool
 	cache            nodeCache
 	writeGen         uint64
+	cacheBytes       int64
+	lastUsed         uint64
+	dekVersion       int
+	xattrs           map[string][]byte
 }
 
 type fileHandle struct {
@@ -142,7 +154,6 @@ type Engine struct {
 	opts Options
 
 	mu           sync.Mutex
-	flushMu      sync.Mutex
 	nextIno      uint64
 	nextHandle   uint64
 	nextSeq      uint64
@@ -154,6 +165,20 @@ type Engine struct {
 	inFlightInos map[uint64]bool
 	onInvalidate func(Invalidation)
 	closed       bool
+
+	flushing     bool
+	flushDone    chan struct{}
+	lastFlushErr error
+
+	totalCacheBytes int64
+	cacheClock      uint64
+
+	dekCache          map[int][]byte
+	currentDekVersion int
+
+	mountID  string
+	locks    map[uint64]map[uint64]heldLock
+	fhOwners map[uint64]map[uint64]bool
 
 	flushSignal chan struct{}
 	stopCh      chan struct{}
@@ -177,6 +202,14 @@ func New(opts Options) (*Engine, error) {
 	if opts.InlineMaxBytes <= 0 {
 		opts.InlineMaxBytes = DefaultInlineMaxBytes
 	}
+	if opts.FsyncGroupWindow == 0 {
+		opts.FsyncGroupWindow = DefaultFsyncGroupWindow
+	} else if opts.FsyncGroupWindow < 0 {
+		opts.FsyncGroupWindow = 0
+	}
+	if opts.MaxCacheBytes == 0 {
+		opts.MaxCacheBytes = DefaultMaxCacheBytes
+	}
 	if opts.CacheDir != "" {
 		if err := os.MkdirAll(opts.CacheDir, 0o700); err != nil {
 			return nil, fmt.Errorf("posixfs: create cache dir: %w", err)
@@ -198,6 +231,13 @@ func New(opts Options) (*Engine, error) {
 		copied := make([]byte, len(opts.EncryptionKey))
 		copy(copied, opts.EncryptionKey)
 		opts.EncryptionKey = copied
+		if opts.EncryptionKeyVersion <= 0 {
+			opts.EncryptionKeyVersion = 1
+		}
+	}
+	var mountRand [8]byte
+	if _, err := crand.Read(mountRand[:]); err != nil {
+		return nil, fmt.Errorf("posixfs: mount id: %w", err)
 	}
 
 	now := time.Now()
@@ -226,6 +266,14 @@ func New(opts Options) (*Engine, error) {
 		inFlightInos: make(map[uint64]bool),
 		flushSignal:  make(chan struct{}, 1),
 		stopCh:       make(chan struct{}),
+		dekCache:     make(map[int][]byte),
+		mountID:      fmt.Sprintf("mnt-%x", mountRand),
+		locks:        make(map[uint64]map[uint64]heldLock),
+		fhOwners:     make(map[uint64]map[uint64]bool),
+	}
+	if len(opts.EncryptionKey) > 0 {
+		e.dekCache[opts.EncryptionKeyVersion] = opts.EncryptionKey
+		e.currentDekVersion = opts.EncryptionKeyVersion
 	}
 
 	if !opts.ReadOnly && opts.FlushInterval > 0 {
@@ -241,6 +289,10 @@ func New(opts Options) (*Engine, error) {
 			e.wg.Add(1)
 			go e.sseLoop(sseCtx, sub)
 		}
+	}
+	if _, ok := opts.Backend.(lockBackend); ok {
+		e.wg.Add(1)
+		go e.lockHeartbeatLoop()
 	}
 	return e, nil
 }
@@ -266,9 +318,11 @@ func (e *Engine) Close() error {
 		flushErr = e.FlushAll(context.Background())
 	}
 
+	e.releaseAllRemoteLocks()
+
 	e.mu.Lock()
 	for _, n := range e.nodes {
-		n.cache.remove()
+		e.dropCacheLocked(n)
 	}
 	e.mu.Unlock()
 	return flushErr
@@ -287,6 +341,90 @@ func (e *Engine) ReadOnly() bool {
 func (e *Engine) hasEncryption() bool {
 	return len(e.opts.EncryptionKey) == crypto.DEKLength &&
 		(e.opts.EncryptionMode == "managed_kms" || e.opts.EncryptionMode == "client_e2ee")
+}
+
+func (e *Engine) currentDek() ([]byte, int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.opts.EncryptionMode != "managed_kms" {
+		return e.opts.EncryptionKey, 0
+	}
+	return e.dekCache[e.currentDekVersion], e.currentDekVersion
+}
+
+func (e *Engine) resolveDek(ctx context.Context, version int) ([]byte, error) {
+	if e.opts.EncryptionMode != "managed_kms" {
+		return e.opts.EncryptionKey, nil
+	}
+	if version <= 0 {
+		version = 1
+	}
+	e.mu.Lock()
+	key, ok := e.dekCache[version]
+	e.mu.Unlock()
+	if ok {
+		return key, nil
+	}
+	fetcher, ok := e.opts.Backend.(encryptionKeyFetcher)
+	if !ok {
+		return nil, fmt.Errorf("posixfs: encryption key version %d is unavailable", version)
+	}
+	resp, err := fetcher.EncryptionKeyVersion(ctx, version)
+	if err != nil {
+		return nil, err
+	}
+	if resp.DekVersion != version {
+		return nil, fmt.Errorf("posixfs: requested encryption key version %d, got %d", version, resp.DekVersion)
+	}
+	key, err = base64.StdEncoding.DecodeString(resp.DekBase64)
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != crypto.DEKLength {
+		return nil, crypto.ErrInvalidKeyLength
+	}
+	e.mu.Lock()
+	e.dekCache[version] = key
+	if version > e.currentDekVersion {
+		e.currentDekVersion = version
+	}
+	e.mu.Unlock()
+	return key, nil
+}
+
+func (e *Engine) touchCacheLocked(n *node, size int64) {
+	e.cacheClock++
+	n.lastUsed = e.cacheClock
+	e.totalCacheBytes += size - n.cacheBytes
+	n.cacheBytes = size
+	e.evictCacheLocked(n)
+}
+
+func (e *Engine) dropCacheLocked(n *node) {
+	n.cache.remove()
+	e.totalCacheBytes -= n.cacheBytes
+	n.cacheBytes = 0
+}
+
+func (e *Engine) evictCacheLocked(keep *node) {
+	if e.opts.MaxCacheBytes <= 0 || e.totalCacheBytes <= e.opts.MaxCacheBytes {
+		return
+	}
+	var candidates []*node
+	for _, n := range e.nodes {
+		if n == keep || n.kind != "file" || n.cacheBytes <= 0 || !n.cache.loaded || !n.hasRemoteContent ||
+			n.dirty || n.unlinked || n.openHandles > 0 || e.inFlightInos[n.ino] {
+			continue
+		}
+		candidates = append(candidates, n)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].lastUsed < candidates[j].lastUsed })
+	for _, n := range candidates {
+		if e.totalCacheBytes <= e.opts.MaxCacheBytes {
+			return
+		}
+		e.dropCacheLocked(n)
+	}
 }
 
 func (e *Engine) isClientE2EE() bool {
@@ -324,6 +462,13 @@ func (e *Engine) decodeRemoteName(name string) string {
 		return name
 	}
 	return plain
+}
+
+func itemDekVersion(item spaceapi.FileSpaceItem) int {
+	if item.DekVersion != nil {
+		return *item.DekVersion
+	}
+	return 0
 }
 
 func cloneInt64Ptr(v *int64) *int64 {
@@ -485,6 +630,7 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 		n.slabOffset = cloneInt64Ptr(item.SlabOffset)
 		n.slabLength = cloneInt64Ptr(item.SlabLength)
 		n.encrypted = item.Encrypted
+		n.dekVersion = itemDekVersion(item)
 		n.hasRemoteContent = item.Kind == "file" && (item.ObjectKey != "" || n.size > 0)
 		e.nodes[ino] = n
 		e.itemIDToIno[item.ID] = ino
@@ -510,6 +656,7 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 				!int64PtrEqual(item.SlabOffset, n.slabOffset) ||
 				!int64PtrEqual(item.SlabLength, n.slabLength) ||
 				item.Encrypted != n.encrypted ||
+				itemDekVersion(item) != n.dekVersion ||
 				item.Version > n.version
 			n.version = item.Version
 			n.contentType = item.ContentType
@@ -519,6 +666,7 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 			n.slabOffset = cloneInt64Ptr(item.SlabOffset)
 			n.slabLength = cloneInt64Ptr(item.SlabLength)
 			n.encrypted = item.Encrypted
+			n.dekVersion = itemDekVersion(item)
 			if item.SizeBytes != nil {
 				n.size = *item.SizeBytes
 			} else if item.Kind == "symlink" {
@@ -526,7 +674,7 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 			}
 			n.hasRemoteContent = item.Kind == "file" && (item.ObjectKey != "" || n.size > 0)
 			if changedContent && !n.dirtyContent {
-				n.cache.remove()
+				e.dropCacheLocked(n)
 			}
 		}
 		if !modTime.IsZero() {
@@ -715,6 +863,7 @@ func (e *Engine) Setattr(ctx context.Context, ino uint64, req SetAttrRequest) (A
 		if err := n.cache.truncate(n.ino, req.Size); err != nil {
 			return Attr{}, mapError(err)
 		}
+		e.touchCacheLocked(n, int64(req.Size))
 		n.size = req.Size
 		n.mtime = now
 		n.ctime = now
@@ -874,6 +1023,7 @@ func (e *Engine) Create(ctx context.Context, parentIno uint64, name string, flag
 			if err := existing.cache.truncate(existing.ino, 0); err != nil {
 				return Attr{}, 0, mapError(err)
 			}
+			e.touchCacheLocked(existing, 0)
 			existing.size = 0
 			existing.mtime = time.Now()
 			existing.ctime = existing.mtime
@@ -952,6 +1102,7 @@ func (e *Engine) Open(_ context.Context, ino uint64, flags uint32) (uint64, erro
 			e.mu.Unlock()
 			return 0, mapError(err)
 		}
+		e.touchCacheLocked(n, 0)
 		n.size = 0
 		n.mtime = time.Now()
 		n.ctime = n.mtime
@@ -983,6 +1134,14 @@ func (e *Engine) openHandleLocked(n *node, flags uint32) *fileHandle {
 	return fh
 }
 
+type contentRef struct {
+	objectKey  string
+	slabOffset *int64
+	slabLength *int64
+	encrypted  bool
+	dekVersion int
+}
+
 func (e *Engine) ensureContentLoaded(ctx context.Context, ino uint64) error {
 	e.mu.Lock()
 	n, ok := e.nodes[ino]
@@ -1007,13 +1166,24 @@ func (e *Engine) ensureContentLoaded(ctx context.Context, ino uint64) error {
 		return syscall.EIO
 	}
 	gen := n.writeGen
-	fallbackObjKey := n.objectKey
-	fallbackSlabOff := cloneInt64Ptr(n.slabOffset)
-	fallbackSlabLen := cloneInt64Ptr(n.slabLength)
-	fallbackEnc := n.encrypted
+	ref := contentRef{
+		objectKey:  n.objectKey,
+		slabOffset: cloneInt64Ptr(n.slabOffset),
+		slabLength: cloneInt64Ptr(n.slabLength),
+		encrypted:  n.encrypted,
+		dekVersion: n.dekVersion,
+	}
 	e.mu.Unlock()
 
-	data, err := e.fetchFullContent(ctx, path, fallbackObjKey, fallbackSlabOff, fallbackSlabLen, fallbackEnc)
+	res, ref, err := e.resolveContent(ctx, path, ref)
+	if err != nil {
+		return mapError(err)
+	}
+	if dl, ok := e.opts.Backend.(streamDownloader); ok && e.opts.CacheDir != "" && res.URL != "" &&
+		ref.slabOffset == nil && !ref.encrypted && !e.hasEncryption() {
+		return e.streamContentToCache(ctx, dl, ino, gen, res.URL)
+	}
+	data, err := e.decodeContent(ctx, res, ref)
 	if err != nil {
 		return mapError(err)
 	}
@@ -1031,81 +1201,111 @@ func (e *Engine) ensureContentLoaded(ctx context.Context, ino uint64) error {
 		return mapError(err)
 	}
 	n.size = uint64(len(data))
+	e.touchCacheLocked(n, int64(len(data)))
 	return nil
 }
 
-func (e *Engine) fetchFullContent(
-	ctx context.Context,
-	path string,
-	fallbackObjKey string,
-	fallbackSlabOff *int64,
-	fallbackSlabLen *int64,
-	fallbackEnc bool,
-) ([]byte, error) {
+func (e *Engine) streamContentToCache(ctx context.Context, dl streamDownloader, ino, gen uint64, rawURL string) error {
+	tmp, err := os.CreateTemp(e.opts.CacheDir, "download-*")
+	if err != nil {
+		return mapError(err)
+	}
+	tmpPath := tmp.Name()
+	size, err := dl.DownloadToWriter(ctx, rawURL, tmp)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return mapError(err)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n, ok := e.nodes[ino]
+	if !ok {
+		_ = os.Remove(tmpPath)
+		return syscall.ENOENT
+	}
+	if n.writeGen != gen || n.dirtyContent || n.cache.loaded {
+		_ = os.Remove(tmpPath)
+		return nil
+	}
+	if err := n.cache.adopt(ino, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return mapError(err)
+	}
+	n.size = uint64(size)
+	e.touchCacheLocked(n, size)
+	return nil
+}
+
+func (e *Engine) resolveContent(ctx context.Context, path string, ref contentRef) (*spaceapi.ContentURLResponse, contentRef, error) {
 	remotePath, err := e.encodeRemotePath(path)
 	if err != nil {
-		return nil, err
+		return nil, ref, err
 	}
 	res, err := e.opts.Backend.ContentURL(ctx, remotePath, e.opts.Branch)
 	if err != nil {
-		return nil, err
+		return nil, ref, err
 	}
-	slabOff := res.SlabOffset
-	if slabOff == nil {
-		slabOff = res.Item.SlabOffset
+	if res.SlabOffset != nil {
+		ref.slabOffset = res.SlabOffset
+	} else if res.Item.SlabOffset != nil {
+		ref.slabOffset = res.Item.SlabOffset
 	}
-	if slabOff == nil {
-		slabOff = fallbackSlabOff
+	if res.SlabLength != nil {
+		ref.slabLength = res.SlabLength
+	} else if res.Item.SlabLength != nil {
+		ref.slabLength = res.Item.SlabLength
 	}
-	slabLen := res.SlabLength
-	if slabLen == nil {
-		slabLen = res.Item.SlabLength
+	if res.Item.ObjectKey != "" {
+		ref.objectKey = res.Item.ObjectKey
 	}
-	if slabLen == nil {
-		slabLen = fallbackSlabLen
+	if res.Item.Encrypted {
+		ref.encrypted = true
 	}
+	if res.Item.DekVersion != nil {
+		ref.dekVersion = *res.Item.DekVersion
+	}
+	return res, ref, nil
+}
 
+func (e *Engine) decodeContent(ctx context.Context, res *spaceapi.ContentURLResponse, ref contentRef) ([]byte, error) {
 	var raw []byte
+	var err error
 	if res.URL == "" {
 		raw = res.RawBytes
-	} else if slabOff != nil && slabLen != nil {
-		raw, err = e.opts.Backend.FetchContent(ctx, res.URL, *slabOff, *slabLen)
-		if err != nil {
-			return nil, err
-		}
+	} else if ref.slabOffset != nil && ref.slabLength != nil {
+		raw, err = e.opts.Backend.FetchContent(ctx, res.URL, *ref.slabOffset, *ref.slabLength)
 	} else {
 		raw, err = e.opts.Backend.FetchContent(ctx, res.URL, 0, 0)
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
-	shouldDecrypt := res.Item.Encrypted || fallbackEnc ||
+	shouldDecrypt := ref.encrypted ||
 		(len(e.opts.EncryptionKey) == crypto.DEKLength && crypto.IsEncryptedEnvelope(raw))
-	if shouldDecrypt {
-		if len(e.opts.EncryptionKey) != crypto.DEKLength {
-			return nil, crypto.ErrInvalidKeyLength
-		}
-		objKey := res.Item.ObjectKey
-		if objKey == "" {
-			objKey = fallbackObjKey
-		}
-		spaceID := res.Item.FileSpaceID
-		if spaceID == "" {
-			spaceID = e.opts.FileSpaceID
-		}
-		var aad string
-		if slabOff != nil {
-			aad = fmt.Sprintf("%s:%s:%d", spaceID, objKey, *slabOff)
-		} else {
-			aad = fmt.Sprintf("%s:%s", spaceID, objKey)
-		}
-		raw, err = crypto.DecryptEnvelope(e.opts.EncryptionKey, raw, aad)
-		if err != nil {
-			return nil, err
-		}
+	if !shouldDecrypt {
+		return raw, nil
 	}
-	return raw, nil
+	if len(e.opts.EncryptionKey) != crypto.DEKLength {
+		return nil, crypto.ErrInvalidKeyLength
+	}
+	key, err := e.resolveDek(ctx, ref.dekVersion)
+	if err != nil {
+		return nil, err
+	}
+	spaceID := res.Item.FileSpaceID
+	if spaceID == "" {
+		spaceID = e.opts.FileSpaceID
+	}
+	aad := fmt.Sprintf("%s:%s", spaceID, ref.objectKey)
+	if ref.slabOffset != nil {
+		aad = fmt.Sprintf("%s:%s:%d", spaceID, ref.objectKey, *ref.slabOffset)
+	}
+	return crypto.DecryptEnvelope(key, raw, aad)
 }
 
 func (e *Engine) Read(ctx context.Context, fhID uint64, off int64, length int) ([]byte, error) {
@@ -1132,6 +1332,7 @@ func (e *Engine) Read(ctx context.Context, fhID uint64, off int64, length int) (
 		return nil, syscall.EISDIR
 	}
 	if n.cache.loaded || !n.hasRemoteContent {
+		e.touchCacheLocked(n, n.cacheBytes)
 		data, err := n.cache.readAt(off, length)
 		e.mu.Unlock()
 		if err != nil {
@@ -1243,6 +1444,7 @@ func (e *Engine) Write(ctx context.Context, fhID uint64, data []byte, off int64)
 	if err != nil {
 		return 0, mapError(err)
 	}
+	e.touchCacheLocked(n, int64(newSize))
 	n.size = newSize
 	now := time.Now()
 	n.mtime = now
@@ -1294,31 +1496,35 @@ func (e *Engine) Fsync(ctx context.Context, fhID uint64) error {
 		return nil
 	}
 	e.mu.Unlock()
-	return e.FlushAll(ctx)
+	return e.syncQueue(ctx, true)
 }
 
-func (e *Engine) Release(_ context.Context, fhID uint64) error {
+func (e *Engine) Release(ctx context.Context, fhID uint64) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	fh, ok := e.handles[fhID]
 	if !ok {
+		e.mu.Unlock()
 		return nil
 	}
 	delete(e.handles, fhID)
+	remote := e.dropHandleLocksLocked(fhID, fh.ino)
 	n, ok := e.nodes[fh.ino]
-	if !ok {
-		return nil
+	if ok {
+		if n.openHandles > 0 {
+			n.openHandles--
+		}
+		if n.unlinked && n.openHandles == 0 {
+			e.dropCacheLocked(n)
+			delete(e.nodes, n.ino)
+			delete(e.itemIDToIno, n.itemID)
+		} else if n.openHandles == 0 && n.dirty && !e.opts.ReadOnly {
+			e.signalFlushLocked()
+		} else if n.openHandles == 0 {
+			e.evictCacheLocked(nil)
+		}
 	}
-	if n.openHandles > 0 {
-		n.openHandles--
-	}
-	if n.unlinked && n.openHandles == 0 {
-		n.cache.remove()
-		delete(e.nodes, n.ino)
-		delete(e.itemIDToIno, n.itemID)
-	} else if n.openHandles == 0 && n.dirty && !e.opts.ReadOnly {
-		e.signalFlushLocked()
-	}
+	e.mu.Unlock()
+	e.releaseRemoteLocks(context.WithoutCancel(ctx), remote)
 	return nil
 }
 
@@ -1402,7 +1608,7 @@ func (e *Engine) Unlink(ctx context.Context, parentIno uint64, name string) erro
 	}
 
 	if child.openHandles == 0 {
-		child.cache.remove()
+		e.dropCacheLocked(child)
 		delete(e.nodes, child.ino)
 		delete(e.itemIDToIno, child.itemID)
 	}
@@ -1601,7 +1807,7 @@ func (e *Engine) RenameWithFlags(ctx context.Context, oldParentIno uint64, oldNa
 				e.cancelOpsForInoLocked(target.ino)
 			}
 			if target.openHandles == 0 {
-				target.cache.remove()
+				e.dropCacheLocked(target)
 				delete(e.nodes, target.ino)
 				delete(e.itemIDToIno, target.itemID)
 			}

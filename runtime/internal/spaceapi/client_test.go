@@ -370,3 +370,80 @@ func TestSlabEncryptionAndSSEClient(t *testing.T) {
 		t.Fatalf("unexpected SSE revisions: %v", revs)
 	}
 }
+
+func TestClientLocksKeyVersionsAndStreaming(t *testing.T) {
+	ctx := context.Background()
+	var lastQuery string
+	var lastBody []byte
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			lastQuery = r.URL.RawQuery
+			lastBody = nil
+			if r.Body != nil {
+				lastBody, _ = io.ReadAll(r.Body)
+			}
+			switch r.URL.Path {
+			case "/v1/files/encryption/key":
+				return jsonResponse(200, EncryptionKeyInfo{EncryptionMode: "managed_kms", DekVersion: 2, DekBase64: "a2V5"}), nil
+			case "/v1/files/locks/acquire":
+				var req AcquireFileLockRequest
+				_ = json.Unmarshal(lastBody, &req)
+				if req.OwnerID == "busy" {
+					return jsonResponse(409, map[string]any{
+						"error":    "file is locked",
+						"code":     "file_locked",
+						"conflict": FileLockConflict{OwnerID: "other", LockType: "write", RangeEnd: -1},
+					}), nil
+				}
+				return jsonResponse(200, map[string]any{"lock": FileLockRecord{OwnerID: req.OwnerID, LockType: req.LockType, RangeEnd: req.RangeEnd}}), nil
+			case "/v1/files/locks/release":
+				return jsonResponse(200, ReleaseFileLockResponse{Released: true}), nil
+			case "/v1/files/locks":
+				return jsonResponse(200, ListFileLocksResponse{Locks: []FileLockRecord{{OwnerID: "o1", LockType: "read"}}}), nil
+			case "/blob":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("streamed-bytes"))}, nil
+			}
+			return jsonResponse(404, map[string]string{"error": "not found"}), nil
+		}),
+	}
+	c, err := New(Config{BaseURL: "https://api.test", Token: "tok", HTTPClient: httpClient})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	key, err := c.EncryptionKeyVersion(ctx, 2)
+	if err != nil || key.DekVersion != 2 || lastQuery != "version=2" {
+		t.Fatalf("EncryptionKeyVersion: %+v query=%q err=%v", key, lastQuery, err)
+	}
+	if _, err := c.EncryptionKeyVersion(ctx, 0); err != nil || lastQuery != "" {
+		t.Fatalf("EncryptionKeyVersion(0) should omit version: query=%q err=%v", lastQuery, err)
+	}
+
+	lock, conflict, err := c.AcquireLock(ctx, AcquireFileLockRequest{Path: "/a", OwnerID: "me", LockType: "write", RangeEnd: -1, TTLSeconds: 30})
+	if err != nil || conflict != nil || lock == nil || lock.OwnerID != "me" {
+		t.Fatalf("AcquireLock: lock=%+v conflict=%+v err=%v", lock, conflict, err)
+	}
+	if !strings.Contains(string(lastBody), `"rangeEnd":-1`) || !strings.Contains(string(lastBody), `"ttlSeconds":30`) {
+		t.Fatalf("unexpected acquire body: %s", lastBody)
+	}
+	lock, conflict, err = c.AcquireLock(ctx, AcquireFileLockRequest{Path: "/a", OwnerID: "busy", LockType: "write"})
+	if !errors.Is(err, ErrFileLocked) || lock != nil || conflict == nil || conflict.OwnerID != "other" || conflict.RangeEnd != -1 {
+		t.Fatalf("AcquireLock conflict: lock=%+v conflict=%+v err=%v", lock, conflict, err)
+	}
+	if released, err := c.ReleaseLock(ctx, ReleaseFileLockRequest{Path: "/a", OwnerID: "me"}); err != nil || !released {
+		t.Fatalf("ReleaseLock: %v %v", released, err)
+	}
+	locks, err := c.ListLocks(ctx, "/a", "main")
+	if err != nil || len(locks) != 1 || lastQuery != "branch=main&path=%2Fa" {
+		t.Fatalf("ListLocks: %+v query=%q err=%v", locks, lastQuery, err)
+	}
+
+	var buf bytes.Buffer
+	n, err := c.DownloadToWriter(ctx, "https://api.test/blob", &buf)
+	if err != nil || n != int64(len("streamed-bytes")) || buf.String() != "streamed-bytes" {
+		t.Fatalf("DownloadToWriter: n=%d body=%q err=%v", n, buf.String(), err)
+	}
+	if _, err := c.DownloadToWriter(ctx, "https://api.test/missing", &buf); err == nil {
+		t.Fatalf("DownloadToWriter should surface HTTP errors")
+	}
+}

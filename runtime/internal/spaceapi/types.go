@@ -89,6 +89,7 @@ type FileSpaceItem struct {
 	SlabLength      *int64           `json:"slabLength,omitempty"`
 	Encrypted       bool             `json:"encrypted,omitempty"`
 	EncryptionIV    string           `json:"encryptionIV,omitempty"`
+	DekVersion      *int             `json:"dekVersion,omitempty"`
 	Chunks          []map[string]any `json:"chunks,omitempty"`
 	DeletedAt       string           `json:"deletedAt,omitempty"`
 }
@@ -135,6 +136,7 @@ type PrepareUploadRequest struct {
 	Encrypted          bool    `json:"encrypted,omitempty"`
 	EncryptedSizeBytes *int64  `json:"encryptedSizeBytes,omitempty"`
 	ContentSha256      string  `json:"contentSha256,omitempty"`
+	DekVersion         *int    `json:"dekVersion,omitempty"`
 }
 
 type PrepareSlabRequest struct {
@@ -177,6 +179,7 @@ type UploadGrant struct {
 type FinalizeUploadRequest struct {
 	BaseRevision *int64 `json:"baseRevision,omitempty"`
 	Branch       string `json:"branch,omitempty"`
+	DekVersion   *int   `json:"dekVersion,omitempty"`
 }
 
 type MkdirRequest struct {
@@ -228,6 +231,7 @@ type BatchOperation struct {
 	ContentSha256 string  `json:"contentSha256,omitempty"`
 	Encrypted     bool    `json:"encrypted,omitempty"`
 	EncryptionIV  string  `json:"encryptionIV,omitempty"`
+	DekVersion    *int    `json:"dekVersion,omitempty"`
 }
 
 type BatchRequest struct {
@@ -332,6 +336,55 @@ type ChangesResponse struct {
 	Changes          []FileSpaceChange `json:"changes"`
 	HasMore          bool              `json:"hasMore"`
 	SnapshotRequired bool              `json:"snapshotRequired,omitempty"`
+}
+
+type FileLockRecord struct {
+	FileSpaceID string `json:"fileSpaceID"`
+	BranchID    string `json:"branchID"`
+	ItemID      string `json:"itemID"`
+	OwnerID     string `json:"ownerID"`
+	LockType    string `json:"lockType"`
+	RangeStart  int64  `json:"rangeStart"`
+	RangeEnd    int64  `json:"rangeEnd"`
+	ExpiresAt   string `json:"expiresAt"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+type FileLockConflict struct {
+	OwnerID    string `json:"ownerID"`
+	LockType   string `json:"lockType"`
+	RangeStart int64  `json:"rangeStart"`
+	RangeEnd   int64  `json:"rangeEnd"`
+	ExpiresAt  string `json:"expiresAt"`
+}
+
+type AcquireFileLockRequest struct {
+	Path       string `json:"path"`
+	Branch     string `json:"branch,omitempty"`
+	OwnerID    string `json:"ownerID"`
+	LockType   string `json:"lockType"`
+	RangeStart int64  `json:"rangeStart"`
+	RangeEnd   int64  `json:"rangeEnd"`
+	TTLSeconds int    `json:"ttlSeconds,omitempty"`
+}
+
+type AcquireFileLockResponse struct {
+	Lock     *FileLockRecord   `json:"lock,omitempty"`
+	Conflict *FileLockConflict `json:"conflict,omitempty"`
+}
+
+type ReleaseFileLockRequest struct {
+	Path    string `json:"path"`
+	Branch  string `json:"branch,omitempty"`
+	OwnerID string `json:"ownerID"`
+}
+
+type ReleaseFileLockResponse struct {
+	Released bool `json:"released"`
+}
+
+type ListFileLocksResponse struct {
+	Locks []FileLockRecord `json:"locks"`
 }
 
 type APIError struct {

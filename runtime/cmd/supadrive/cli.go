@@ -77,7 +77,7 @@ func usageText() string {
 usage: supadrive <command> [flags] [args]
 
 commands:
-  mount [--api URL] [--key KEY] [--branch NAME] [--cache-dir DIR] [--e2ee-key BASE64] [--read-only] [--json] <mountpoint>
+  mount [--api URL] [--key KEY] [--branch NAME] [--cache-dir DIR] [--cache-max-mb N] [--e2ee-key BASE64] [--read-only] [--json] <mountpoint>
   unmount [--json] <mountpoint>
   status [--api URL] [--key KEY] [--json]
   branch list [--api URL] [--key KEY] [--json]
@@ -171,6 +171,7 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	fs, cf := newClientFlags("mount", stderr, deps)
 	branch := fs.String("branch", "", "branch name")
 	cacheDir := fs.String("cache-dir", "", "local cache directory")
+	cacheMaxMB := fs.Int("cache-max-mb", 512, "maximum clean disk cache size in MiB (0 or less disables eviction)")
 	e2eeKeyRaw := fs.String("e2ee-key", deps.getenv("SUPADRIVE_E2EE_KEY"), "base64 32-byte key for client_e2ee drives")
 	readOnly := fs.Bool("read-only", false, "mount read-only")
 	allowOther := fs.Bool("allow-other", false, "allow other users to access mount")
@@ -228,6 +229,7 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 
 	encMode := "none"
 	var encKey []byte
+	var encKeyVersion int
 	keyInfo, err := client.EncryptionKey(ctx)
 	if err != nil {
 		if !isEndpointUnsupported(err) {
@@ -242,6 +244,7 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 				if err != nil {
 					return fmt.Errorf("invalid managed_kms key from server: %w", err)
 				}
+				encKeyVersion = keyInfo.DekVersion
 			}
 		case "client_e2ee":
 			if strings.TrimSpace(*e2eeKeyRaw) == "" {
@@ -254,6 +257,10 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		}
 	}
 
+	maxCacheBytes := int64(-1)
+	if *cacheMaxMB > 0 {
+		maxCacheBytes = int64(*cacheMaxMB) * 1024 * 1024
+	}
 	engine, err := posixfs.New(posixfs.Options{
 		Backend:        client,
 		Branch:         effectiveBranch,
@@ -263,8 +270,10 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		TeamID:         teamID,
 		WorkspaceID:    workspaceID,
 		FileSpaceID:    spaceID,
-		EncryptionMode: encMode,
-		EncryptionKey:  encKey,
+		EncryptionMode:       encMode,
+		EncryptionKey:        encKey,
+		EncryptionKeyVersion: encKeyVersion,
+		MaxCacheBytes:        maxCacheBytes,
 	})
 	if err != nil {
 		return err
