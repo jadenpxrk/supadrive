@@ -26,6 +26,10 @@ const (
 	DefaultCacheReadLimit          = 4 * 1024 * 1024
 	DefaultFsyncGroupWindow        = 5 * time.Millisecond
 	DefaultMaxCacheBytes    int64  = 512 * 1024 * 1024
+	DefaultPackBytes        int64  = 4 * 1024 * 1024
+	MinPackBytes            int64  = 1 * 1024 * 1024
+	MaxPackBytes            int64  = 64 * 1024 * 1024
+	activityRingSize               = 50
 	treePageLimit                  = 1000
 )
 
@@ -50,6 +54,9 @@ type Options struct {
 	EncryptionKeyVersion int
 	FsyncGroupWindow     time.Duration
 	MaxCacheBytes        int64
+	PackBytes            int64
+	KeyID                string
+	OnCutoff             func(reason string)
 }
 
 type Attr struct {
@@ -136,6 +143,15 @@ type node struct {
 	lastUsed         uint64
 	dekVersion       int
 	xattrs           map[string][]byte
+	inodeID          string
+	nlink            int
+	extraLinks       []linkRef
+}
+
+type linkRef struct {
+	parentIno uint64
+	name      string
+	itemID    string
 }
 
 type fileHandle struct {
@@ -160,6 +176,7 @@ type Engine struct {
 	lastRevision int64
 	nodes        map[uint64]*node
 	itemIDToIno  map[string]uint64
+	inodeIDToIno map[string]uint64
 	handles      map[uint64]*fileHandle
 	queue        []dirtyOp
 	inFlightInos map[uint64]bool
@@ -179,6 +196,11 @@ type Engine struct {
 	mountID  string
 	locks    map[uint64]map[uint64]heldLock
 	fhOwners map[uint64]map[uint64]bool
+
+	accessCutoff string
+	totalReads   uint64
+	totalWrites  uint64
+	activity     []ActivityEntry
 
 	flushSignal chan struct{}
 	stopCh      chan struct{}
@@ -209,6 +231,11 @@ func New(opts Options) (*Engine, error) {
 	}
 	if opts.MaxCacheBytes == 0 {
 		opts.MaxCacheBytes = DefaultMaxCacheBytes
+	}
+	if opts.PackBytes == 0 {
+		opts.PackBytes = DefaultPackBytes
+	} else if opts.PackBytes < MinPackBytes || opts.PackBytes > MaxPackBytes {
+		return nil, fmt.Errorf("posixfs: pack size must be between 1M and 64M")
 	}
 	if opts.CacheDir != "" {
 		if err := os.MkdirAll(opts.CacheDir, 0o700); err != nil {
@@ -262,6 +289,7 @@ func New(opts Options) (*Engine, error) {
 		nextSeq:      1,
 		nodes:        map[uint64]*node{RootIno: root},
 		itemIDToIno:  map[string]uint64{"root": RootIno},
+		inodeIDToIno: make(map[string]uint64),
 		handles:      make(map[uint64]*fileHandle),
 		inFlightInos: make(map[uint64]bool),
 		flushSignal:  make(chan struct{}, 1),
@@ -283,11 +311,19 @@ func New(opts Options) (*Engine, error) {
 	if opts.PollInterval > 0 && opts.TeamID != "" && opts.WorkspaceID != "" && opts.FileSpaceID != "" {
 		e.wg.Add(1)
 		go e.pollLoop()
-		if sub, ok := opts.Backend.(eventSubscriber); ok {
+		var subscribe subscribeFunc
+		if sub, ok := opts.Backend.(handlerSubscriber); ok {
+			subscribe = sub.SubscribeEventsWithHandlers
+		} else if sub, ok := opts.Backend.(eventSubscriber); ok {
+			subscribe = func(ctx context.Context, afterRev int64, branch string, handlers spaceapi.EventHandlers) error {
+				return sub.SubscribeEvents(ctx, afterRev, branch, handlers.OnRevision)
+			}
+		}
+		if subscribe != nil {
 			sseCtx, cancel := context.WithCancel(context.Background())
 			e.sseCancel = cancel
 			e.wg.Add(1)
-			go e.sseLoop(sseCtx, sub)
+			go e.sseLoop(sseCtx, subscribe)
 		}
 	}
 	if _, ok := opts.Backend.(lockBackend); ok {
@@ -515,7 +551,10 @@ func defaultMode(kind string, raw *uint32) uint32 {
 }
 
 func (e *Engine) nodeAttrLocked(n *node) Attr {
-	nlink := uint32(1)
+	nlink := uint32(1 + len(n.extraLinks))
+	if n.nlink > int(nlink) {
+		nlink = uint32(n.nlink)
+	}
 	if n.kind == "folder" {
 		nlink = 2
 		for _, childIno := range n.children {
@@ -586,6 +625,14 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 	if existingIno, ok := e.itemIDToIno[item.ID]; ok {
 		n = e.nodes[existingIno]
 	}
+	if n == nil && item.InodeID != "" && item.Kind == "file" {
+		if ino, ok := e.inodeIDToIno[item.InodeID]; ok {
+			if cand := e.nodes[ino]; cand != nil && !cand.unlinked {
+				n = cand
+				e.itemIDToIno[item.ID] = ino
+			}
+		}
+	}
 	if n == nil {
 		if parent, ok := e.nodes[parentIno]; ok {
 			if existingIno, ok := parent.children[key]; ok {
@@ -613,6 +660,8 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 			mtime:      modTime,
 			ctime:      modTime,
 			cache:      nodeCache{cacheDir: e.opts.CacheDir},
+			inodeID:    item.InodeID,
+			nlink:      item.Nlink,
 		}
 		if item.Kind == "folder" {
 			n.children = make(map[string]uint64)
@@ -634,6 +683,15 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 		n.hasRemoteContent = item.Kind == "file" && (item.ObjectKey != "" || n.size > 0)
 		e.nodes[ino] = n
 		e.itemIDToIno[item.ID] = ino
+		if item.InodeID != "" && item.Kind == "file" {
+			e.inodeIDToIno[item.InodeID] = ino
+		}
+	} else if n.itemID != item.ID && !n.unlinked {
+		e.placeExtraLinkLocked(n, parentIno, item.Name, item.ID)
+		if !n.dirty {
+			e.applyRemoteItemLocked(n, item, modTime)
+		}
+		return n
 	} else if !n.dirty && !n.unlinked {
 		if n.parentIno != parentIno || e.nameKey(n.name) != key {
 			if oldParent, ok := e.nodes[n.parentIno]; ok {
@@ -649,38 +707,7 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 		n.kind = item.Kind
 		n.mode = defaultMode(item.Kind, item.Mode)
 		n.linkTarget = item.LinkTarget
-		if item.Version >= n.version {
-			changedContent := item.ObjectKey != n.objectKey ||
-				item.ObjectETag != n.objectETag ||
-				item.ObjectVersionID != n.objectVersionID ||
-				!int64PtrEqual(item.SlabOffset, n.slabOffset) ||
-				!int64PtrEqual(item.SlabLength, n.slabLength) ||
-				item.Encrypted != n.encrypted ||
-				itemDekVersion(item) != n.dekVersion ||
-				item.Version > n.version
-			n.version = item.Version
-			n.contentType = item.ContentType
-			n.objectKey = item.ObjectKey
-			n.objectETag = item.ObjectETag
-			n.objectVersionID = item.ObjectVersionID
-			n.slabOffset = cloneInt64Ptr(item.SlabOffset)
-			n.slabLength = cloneInt64Ptr(item.SlabLength)
-			n.encrypted = item.Encrypted
-			n.dekVersion = itemDekVersion(item)
-			if item.SizeBytes != nil {
-				n.size = *item.SizeBytes
-			} else if item.Kind == "symlink" {
-				n.size = uint64(len(item.LinkTarget))
-			}
-			n.hasRemoteContent = item.Kind == "file" && (item.ObjectKey != "" || n.size > 0)
-			if changedContent && !n.dirtyContent {
-				e.dropCacheLocked(n)
-			}
-		}
-		if !modTime.IsZero() {
-			n.mtime = modTime
-			n.atime = modTime
-		}
+		e.applyRemoteItemLocked(n, item, modTime)
 	}
 
 	if parent, ok := e.nodes[parentIno]; ok && !n.unlinked {
@@ -688,6 +715,133 @@ func (e *Engine) upsertItemLocked(parentIno uint64, item spaceapi.FileSpaceItem)
 		parent.childNames[key] = n.name
 	}
 	return n
+}
+
+func (e *Engine) applyRemoteItemLocked(n *node, item spaceapi.FileSpaceItem, modTime time.Time) {
+	if item.Nlink > 0 {
+		n.nlink = item.Nlink
+	}
+	if item.InodeID != "" && n.inodeID == "" && item.Kind == "file" {
+		n.inodeID = item.InodeID
+		e.inodeIDToIno[item.InodeID] = n.ino
+	}
+	if item.Version >= n.version {
+		changedContent := item.ObjectKey != n.objectKey ||
+			item.ObjectETag != n.objectETag ||
+			item.ObjectVersionID != n.objectVersionID ||
+			!int64PtrEqual(item.SlabOffset, n.slabOffset) ||
+			!int64PtrEqual(item.SlabLength, n.slabLength) ||
+			item.Encrypted != n.encrypted ||
+			itemDekVersion(item) != n.dekVersion ||
+			item.Version > n.version
+		n.version = item.Version
+		n.contentType = item.ContentType
+		n.objectKey = item.ObjectKey
+		n.objectETag = item.ObjectETag
+		n.objectVersionID = item.ObjectVersionID
+		n.slabOffset = cloneInt64Ptr(item.SlabOffset)
+		n.slabLength = cloneInt64Ptr(item.SlabLength)
+		n.encrypted = item.Encrypted
+		n.dekVersion = itemDekVersion(item)
+		if item.SizeBytes != nil {
+			n.size = *item.SizeBytes
+		} else if item.Kind == "symlink" {
+			n.size = uint64(len(item.LinkTarget))
+		}
+		n.hasRemoteContent = item.Kind == "file" && (item.ObjectKey != "" || n.size > 0)
+		if changedContent && !n.dirtyContent {
+			e.dropCacheLocked(n)
+		}
+	}
+	if !modTime.IsZero() {
+		n.mtime = modTime
+		n.atime = modTime
+	}
+}
+
+func (e *Engine) placeExtraLinkLocked(n *node, parentIno uint64, name, itemID string) {
+	key := e.nameKey(name)
+	for i := range n.extraLinks {
+		l := &n.extraLinks[i]
+		if l.itemID != itemID {
+			continue
+		}
+		if l.parentIno != parentIno || e.nameKey(l.name) != key {
+			if oldParent, ok := e.nodes[l.parentIno]; ok {
+				oldKey := e.nameKey(l.name)
+				if oldParent.children[oldKey] == n.ino {
+					delete(oldParent.children, oldKey)
+					delete(oldParent.childNames, oldKey)
+				}
+			}
+			l.parentIno = parentIno
+			l.name = name
+		}
+		e.attachChildLocked(parentIno, name, n.ino)
+		return
+	}
+	if n.parentIno == parentIno && e.nameKey(n.name) == key {
+		return
+	}
+	n.extraLinks = append(n.extraLinks, linkRef{parentIno: parentIno, name: name, itemID: itemID})
+	e.attachChildLocked(parentIno, name, n.ino)
+}
+
+func (e *Engine) attachChildLocked(parentIno uint64, name string, ino uint64) {
+	if parent, ok := e.nodes[parentIno]; ok && parent.children != nil {
+		key := e.nameKey(name)
+		parent.children[key] = ino
+		parent.childNames[key] = name
+	}
+}
+
+func (e *Engine) isPrimaryLinkLocked(n *node, parentIno uint64, key string) bool {
+	return n.parentIno == parentIno && e.nameKey(n.name) == key
+}
+
+func (e *Engine) detachLinkLocked(n *node, parentIno uint64, key string) bool {
+	if e.isPrimaryLinkLocked(n, parentIno, key) {
+		if len(n.extraLinks) == 0 {
+			return false
+		}
+		next := n.extraLinks[0]
+		n.extraLinks = n.extraLinks[1:]
+		if old, ok := e.itemIDToIno[n.itemID]; ok && old == n.ino && !isProvisionalID(n.itemID) {
+			delete(e.itemIDToIno, n.itemID)
+		}
+		n.parentIno = next.parentIno
+		n.name = next.name
+		if next.itemID != "" {
+			n.itemID = next.itemID
+		}
+		return true
+	}
+	for i, l := range n.extraLinks {
+		if l.parentIno == parentIno && e.nameKey(l.name) == key {
+			n.extraLinks = append(n.extraLinks[:i:i], n.extraLinks[i+1:]...)
+			if l.itemID != "" {
+				delete(e.itemIDToIno, l.itemID)
+			}
+			return true
+		}
+	}
+	return true
+}
+
+func (e *Engine) forgetNodeLocked(n *node) {
+	e.dropCacheLocked(n)
+	delete(e.nodes, n.ino)
+	if e.itemIDToIno[n.itemID] == n.ino {
+		delete(e.itemIDToIno, n.itemID)
+	}
+	for _, l := range n.extraLinks {
+		if l.itemID != "" && e.itemIDToIno[l.itemID] == n.ino {
+			delete(e.itemIDToIno, l.itemID)
+		}
+	}
+	if n.inodeID != "" && e.inodeIDToIno[n.inodeID] == n.ino {
+		delete(e.inodeIDToIno, n.inodeID)
+	}
 }
 
 func (e *Engine) ensureDirHydrated(ctx context.Context, dirIno uint64) error {
@@ -759,6 +913,16 @@ func (e *Engine) ensureDirHydrated(ctx context.Context, dirIno uint64) error {
 		}
 		delete(dir.children, k)
 		delete(dir.childNames, k)
+		if child.nlink > 0 {
+			child.nlink--
+		}
+		if !e.detachLinkLocked(child, dirIno, k) {
+			child.unlinked = true
+			child.parentIno = 0
+			if child.openHandles == 0 {
+				e.forgetNodeLocked(child)
+			}
+		}
 	}
 	dir.hydrated = true
 	return nil
@@ -1079,6 +1243,7 @@ func (e *Engine) Create(ctx context.Context, parentIno uint64, name string, flag
 
 	fh := e.openHandleLocked(n, flags)
 	e.enqueuePutLocked(n, joinSpacePath(parentPath, name))
+	e.recordActivityLocked("create", joinSpacePath(parentPath, name), 0)
 	return e.nodeAttrLocked(n), fh.id, nil
 }
 
@@ -1331,6 +1496,8 @@ func (e *Engine) Read(ctx context.Context, fhID uint64, off int64, length int) (
 		e.mu.Unlock()
 		return nil, syscall.EISDIR
 	}
+	p, _ := e.nodePathLocked(n)
+	e.recordActivityLocked("read", p, int64(length))
 	if n.cache.loaded || !n.hasRemoteContent {
 		e.touchCacheLocked(n, n.cacheBytes)
 		data, err := n.cache.readAt(off, length)
@@ -1454,6 +1621,7 @@ func (e *Engine) Write(ctx context.Context, fhID uint64, data []byte, off int64)
 		n.dirty = true
 		n.dirtyContent = true
 		e.enqueuePutLocked(n, p)
+		e.recordActivityLocked("write", p, int64(len(data)))
 	}
 	return len(data), nil
 }
@@ -1514,9 +1682,7 @@ func (e *Engine) Release(ctx context.Context, fhID uint64) error {
 			n.openHandles--
 		}
 		if n.unlinked && n.openHandles == 0 {
-			e.dropCacheLocked(n)
-			delete(e.nodes, n.ino)
-			delete(e.itemIDToIno, n.itemID)
+			e.forgetNodeLocked(n)
 		} else if n.openHandles == 0 && n.dirty && !e.opts.ReadOnly {
 			e.signalFlushLocked()
 		} else if n.openHandles == 0 {
@@ -1587,13 +1753,27 @@ func (e *Engine) Unlink(ctx context.Context, parentIno uint64, name string) erro
 	if !ok {
 		return syscall.ENOENT
 	}
-	childPath := joinSpacePath(parentPath, child.name)
+	entryName := parent.childNames[key]
+	if entryName == "" {
+		entryName = child.name
+	}
+	childPath := joinSpacePath(parentPath, entryName)
 
 	delete(parent.children, key)
 	delete(parent.childNames, key)
 	now := time.Now()
 	parent.mtime = now
 	parent.ctime = now
+	child.ctime = now
+	e.recordActivityLocked("unlink", childPath, 0)
+
+	if child.nlink > 0 {
+		child.nlink--
+	}
+	if e.detachLinkLocked(child, parentIno, key) {
+		e.enqueueLocked(dirtyOp{op: opDelete, ino: child.ino, path: childPath})
+		return nil
+	}
 
 	child.unlinked = true
 	child.parentIno = 0
@@ -1608,9 +1788,7 @@ func (e *Engine) Unlink(ctx context.Context, parentIno uint64, name string) erro
 	}
 
 	if child.openHandles == 0 {
-		e.dropCacheLocked(child)
-		delete(e.nodes, child.ino)
-		delete(e.itemIDToIno, child.itemID)
+		e.forgetNodeLocked(child)
 	}
 	return nil
 }
@@ -1686,8 +1864,7 @@ func (e *Engine) Rmdir(ctx context.Context, parentIno uint64, name string) error
 	} else {
 		e.enqueueLocked(dirtyOp{op: opDelete, ino: child.ino, path: childPath})
 	}
-	delete(e.nodes, child.ino)
-	delete(e.itemIDToIno, child.itemID)
+	e.forgetNodeLocked(child)
 	return nil
 }
 
@@ -1781,7 +1958,11 @@ func (e *Engine) RenameWithFlags(ctx context.Context, oldParentIno uint64, oldNa
 	if !ok {
 		return syscall.ENOENT
 	}
-	fromPath := joinSpacePath(oldParentPath, src.name)
+	srcName := oldParent.childNames[oldKey]
+	if srcName == "" {
+		srcName = src.name
+	}
+	fromPath := joinSpacePath(oldParentPath, srcName)
 	toPath := joinSpacePath(newParentPath, newName)
 
 	replace := false
@@ -1801,15 +1982,18 @@ func (e *Engine) RenameWithFlags(ctx context.Context, oldParentIno uint64, oldNa
 				return syscall.ENOTEMPTY
 			}
 			replace = true
-			target.unlinked = true
-			target.parentIno = 0
-			if isProvisionalID(target.itemID) && !e.inFlightInos[target.ino] {
-				e.cancelOpsForInoLocked(target.ino)
+			if target.nlink > 0 {
+				target.nlink--
 			}
-			if target.openHandles == 0 {
-				e.dropCacheLocked(target)
-				delete(e.nodes, target.ino)
-				delete(e.itemIDToIno, target.itemID)
+			if !e.detachLinkLocked(target, newParentIno, newKey) {
+				target.unlinked = true
+				target.parentIno = 0
+				if isProvisionalID(target.itemID) && !e.inFlightInos[target.ino] {
+					e.cancelOpsForInoLocked(target.ino)
+				}
+				if target.openHandles == 0 {
+					e.forgetNodeLocked(target)
+				}
 			}
 		}
 	}
@@ -1818,12 +2002,24 @@ func (e *Engine) RenameWithFlags(ctx context.Context, oldParentIno uint64, oldNa
 	delete(oldParent.childNames, oldKey)
 	newParent.children[newKey] = srcIno
 	newParent.childNames[newKey] = newName
-	src.parentIno = newParentIno
-	src.name = newName
+	if e.isPrimaryLinkLocked(src, oldParentIno, oldKey) {
+		src.parentIno = newParentIno
+		src.name = newName
+	} else {
+		for i := range src.extraLinks {
+			l := &src.extraLinks[i]
+			if l.parentIno == oldParentIno && e.nameKey(l.name) == oldKey {
+				l.parentIno = newParentIno
+				l.name = newName
+				break
+			}
+		}
+	}
 	now := time.Now()
 	src.ctime = now
 	oldParent.mtime = now
 	newParent.mtime = now
+	e.recordActivityLocked("rename", toPath, 0)
 
 	e.enqueueLocked(dirtyOp{
 		op:       opRename,
@@ -1919,8 +2115,68 @@ func (e *Engine) Readlink(_ context.Context, ino uint64) (string, error) {
 	return n.linkTarget, nil
 }
 
-func (e *Engine) Link(_ context.Context, _ uint64, _ uint64, _ string) (Attr, error) {
-	return Attr{}, syscall.EPERM
+func (e *Engine) Link(ctx context.Context, targetIno uint64, newParentIno uint64, newName string) (Attr, error) {
+	if e.opts.ReadOnly {
+		return Attr{}, syscall.EROFS
+	}
+	if _, ok := e.opts.Backend.(linkBackend); !ok {
+		return Attr{}, syscall.EPERM
+	}
+	if err := validateName(newName); err != nil {
+		return Attr{}, err
+	}
+	if err := e.ensureDirHydrated(ctx, newParentIno); err != nil {
+		return Attr{}, err
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	target, ok := e.nodes[targetIno]
+	if !ok || target.unlinked {
+		return Attr{}, syscall.ENOENT
+	}
+	if target.kind == "folder" {
+		return Attr{}, syscall.EPERM
+	}
+	parent, ok := e.nodes[newParentIno]
+	if !ok || parent.unlinked {
+		return Attr{}, syscall.ENOENT
+	}
+	if parent.kind != "folder" {
+		return Attr{}, syscall.ENOTDIR
+	}
+	key := e.nameKey(newName)
+	if _, exists := parent.children[key]; exists {
+		return Attr{}, syscall.EEXIST
+	}
+	fromPath, ok := e.nodePathLocked(target)
+	if !ok {
+		return Attr{}, syscall.ENOENT
+	}
+	parentPath, ok := e.nodePathLocked(parent)
+	if !ok {
+		return Attr{}, syscall.ENOENT
+	}
+	if target.nlink < 1+len(target.extraLinks) {
+		target.nlink = 1 + len(target.extraLinks)
+	}
+	target.nlink++
+	target.extraLinks = append(target.extraLinks, linkRef{parentIno: newParentIno, name: newName})
+	parent.children[key] = target.ino
+	parent.childNames[key] = newName
+	now := time.Now()
+	parent.mtime = now
+	parent.ctime = now
+	target.ctime = now
+	e.enqueueLocked(dirtyOp{
+		op:       opLink,
+		ino:      target.ino,
+		fromPath: fromPath,
+		toPath:   joinSpacePath(parentPath, newName),
+		linkDir:  newParentIno,
+		linkName: newName,
+	})
+	return e.nodeAttrLocked(target), nil
 }
 
 func (e *Engine) Statfs(_ context.Context, _ uint64) StatfsResult {
@@ -1947,7 +2203,7 @@ func validateName(name string) error {
 }
 
 func isWriteFlag(flags uint32) bool {
-	acc := flags & uint32(syscall.O_ACCMODE)
+	acc := flags & openAccMode
 	return acc == uint32(syscall.O_WRONLY) || acc == uint32(syscall.O_RDWR)
 }
 

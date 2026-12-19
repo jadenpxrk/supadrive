@@ -479,31 +479,31 @@ func TestAdvisoryLocksWithinMount(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	if err := eng.Setlk(ctx, fh1, 1, wholeFile(syscall.F_RDLCK), false); err != nil {
+	if err := eng.Setlk(ctx, fh1, 1, wholeFile(lockRead), false); err != nil {
 		t.Fatalf("read lock 1: %v", err)
 	}
-	if err := eng.Setlk(ctx, fh2, 2, wholeFile(syscall.F_RDLCK), false); err != nil {
+	if err := eng.Setlk(ctx, fh2, 2, wholeFile(lockRead), false); err != nil {
 		t.Fatalf("shared read lock 2: %v", err)
 	}
-	if err := eng.Setlk(ctx, fh2, 2, wholeFile(syscall.F_WRLCK), false); !errors.Is(err, syscall.EAGAIN) {
+	if err := eng.Setlk(ctx, fh2, 2, wholeFile(lockWrite), false); !errors.Is(err, syscall.EAGAIN) {
 		t.Fatalf("write over foreign read lock: expected EAGAIN, got %v", err)
 	}
-	if err := eng.Setlk(ctx, fh1, 1, wholeFile(syscall.F_UNLCK), false); err != nil {
+	if err := eng.Setlk(ctx, fh1, 1, wholeFile(lockUnlock), false); err != nil {
 		t.Fatalf("unlock 1: %v", err)
 	}
-	if err := eng.Setlk(ctx, fh2, 2, wholeFile(syscall.F_WRLCK), false); err != nil {
+	if err := eng.Setlk(ctx, fh2, 2, wholeFile(lockWrite), false); err != nil {
 		t.Fatalf("upgrade after unlock: %v", err)
 	}
-	if err := eng.Setlk(ctx, fh1, 1, FileLock{Start: 10, End: 20, Type: syscall.F_WRLCK}, false); !errors.Is(err, syscall.EAGAIN) {
+	if err := eng.Setlk(ctx, fh1, 1, FileLock{Start: 10, End: 20, Type: lockWrite}, false); !errors.Is(err, syscall.EAGAIN) {
 		t.Fatalf("write over foreign write lock: expected EAGAIN, got %v", err)
 	}
-	got, err := eng.Getlk(ctx, fh1, 1, wholeFile(syscall.F_RDLCK))
-	if err != nil || got.Type != syscall.F_WRLCK {
+	got, err := eng.Getlk(ctx, fh1, 1, wholeFile(lockRead))
+	if err != nil || got.Type != lockWrite {
 		t.Fatalf("Getlk should report write conflict, got %+v err=%v", got, err)
 	}
 
 	acquired := make(chan error, 1)
-	go func() { acquired <- eng.Setlk(ctx, fh1, 1, wholeFile(syscall.F_WRLCK), true) }()
+	go func() { acquired <- eng.Setlk(ctx, fh1, 1, wholeFile(lockWrite), true) }()
 	select {
 	case err := <-acquired:
 		t.Fatalf("Setlkw returned while lock held: %v", err)
@@ -524,7 +524,7 @@ func TestAdvisoryLocksWithinMount(t *testing.T) {
 	fh3, _ := eng.Open(ctx, attr.Ino, uint32(syscall.O_RDWR))
 	cancelCtx, cancel := context.WithCancel(ctx)
 	waitErr := make(chan error, 1)
-	go func() { waitErr <- eng.Setlk(cancelCtx, fh3, 3, wholeFile(syscall.F_RDLCK), true) }()
+	go func() { waitErr <- eng.Setlk(cancelCtx, fh3, 3, wholeFile(lockRead), true) }()
 	time.Sleep(60 * time.Millisecond)
 	cancel()
 	select {
@@ -535,7 +535,7 @@ func TestAdvisoryLocksWithinMount(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatalf("Setlkw did not honor cancel")
 	}
-	if got, _ := eng.Getlk(ctx, fh1, 1, wholeFile(syscall.F_WRLCK)); got.Type != syscall.F_UNLCK {
+	if got, _ := eng.Getlk(ctx, fh1, 1, wholeFile(lockWrite)); got.Type != lockUnlock {
 		t.Fatalf("owner should not conflict with itself, got %+v", got)
 	}
 }
@@ -606,7 +606,7 @@ func TestAdvisoryLocksAcrossMounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := a.Setlk(ctx, fhA, 7, wholeFile(syscall.F_WRLCK), false); err != nil {
+	if err := a.Setlk(ctx, fhA, 7, wholeFile(lockWrite), false); err != nil {
 		t.Fatalf("mount A write lock on provisional file: %v", err)
 	}
 	if srv.count() != 1 {
@@ -621,17 +621,17 @@ func TestAdvisoryLocksAcrossMounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open on B: %v", err)
 	}
-	if err := b.Setlk(ctx, fhB, 7, wholeFile(syscall.F_WRLCK), false); !errors.Is(err, syscall.EAGAIN) {
+	if err := b.Setlk(ctx, fhB, 7, wholeFile(lockWrite), false); !errors.Is(err, syscall.EAGAIN) {
 		t.Fatalf("mount B must not acquire while A holds the lock, got %v", err)
 	}
-	if got, err := b.Getlk(ctx, fhB, 7, wholeFile(syscall.F_RDLCK)); err != nil || got.Type != syscall.F_WRLCK {
+	if got, err := b.Getlk(ctx, fhB, 7, wholeFile(lockRead)); err != nil || got.Type != lockWrite {
 		t.Fatalf("Getlk on B should report A's write lock, got %+v err=%v", got, err)
 	}
 
 	acquired := make(chan error, 1)
-	go func() { acquired <- b.Setlk(ctx, fhB, 7, wholeFile(syscall.F_WRLCK), true) }()
+	go func() { acquired <- b.Setlk(ctx, fhB, 7, wholeFile(lockWrite), true) }()
 	time.Sleep(100 * time.Millisecond)
-	if err := a.Setlk(ctx, fhA, 7, wholeFile(syscall.F_UNLCK), false); err != nil {
+	if err := a.Setlk(ctx, fhA, 7, wholeFile(lockUnlock), false); err != nil {
 		t.Fatalf("unlock on A: %v", err)
 	}
 	select {
@@ -649,7 +649,7 @@ func TestAdvisoryLocksAcrossMounts(t *testing.T) {
 	if srv.count() != 0 {
 		t.Fatalf("Close must release remote locks, %d remain", srv.count())
 	}
-	if err := a.Setlk(ctx, fhA, 7, wholeFile(syscall.F_WRLCK), false); err != nil {
+	if err := a.Setlk(ctx, fhA, 7, wholeFile(lockWrite), false); err != nil {
 		t.Fatalf("A should reacquire after B closed: %v", err)
 	}
 }

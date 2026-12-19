@@ -50,7 +50,7 @@ func normalizeLock(lk FileLock) FileLock {
 }
 
 func locksConflict(a, b FileLock) bool {
-	if a.Type != syscall.F_WRLCK && b.Type != syscall.F_WRLCK {
+	if a.Type != lockWrite && b.Type != lockWrite {
 		return false
 	}
 	return a.Start <= b.End && b.Start <= a.End
@@ -70,7 +70,7 @@ func (e *Engine) acquireRequest(ref remoteLockRef) spaceapi.AcquireFileLockReque
 		RangeEnd:   -1,
 		TTLSeconds: lockTTLSeconds,
 	}
-	if ref.lock.Type == syscall.F_WRLCK {
+	if ref.lock.Type == lockWrite {
 		req.LockType = "write"
 	}
 	if ref.lock.End < lockEOF {
@@ -151,28 +151,28 @@ func (e *Engine) Getlk(ctx context.Context, fhID, owner uint64, lk FileLock) (Fi
 			if rec.OwnerID == self {
 				continue
 			}
-			other := FileLock{Start: uint64(rec.RangeStart), End: lockEOF, Type: syscall.F_RDLCK}
+			other := FileLock{Start: uint64(rec.RangeStart), End: lockEOF, Type: lockRead}
 			if rec.RangeEnd >= 0 {
 				other.End = uint64(rec.RangeEnd)
 			}
 			if rec.LockType == "write" {
-				other.Type = syscall.F_WRLCK
+				other.Type = lockWrite
 			}
 			if locksConflict(lk, other) {
 				return other, nil
 			}
 		}
 	}
-	return FileLock{Type: syscall.F_UNLCK}, nil
+	return FileLock{Type: lockUnlock}, nil
 }
 
 func (e *Engine) Setlk(ctx context.Context, fhID, owner uint64, lk FileLock, blocking bool) error {
 	lk = normalizeLock(lk)
 	switch lk.Type {
-	case syscall.F_UNLCK:
+	case lockUnlock:
 		return e.unlock(ctx, fhID, owner)
-	case syscall.F_RDLCK:
-	case syscall.F_WRLCK:
+	case lockRead:
+	case lockWrite:
 		if e.opts.ReadOnly {
 			return syscall.EBADF
 		}

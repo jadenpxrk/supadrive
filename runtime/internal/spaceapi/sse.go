@@ -12,7 +12,16 @@ import (
 	"strings"
 )
 
+type EventHandlers struct {
+	OnRevision   func(int64)
+	OnKeyRevoked func(KeyRevokedEvent)
+}
+
 func (c *Client) SubscribeEvents(ctx context.Context, afterRev int64, branch string, onRevision func(int64)) error {
+	return c.SubscribeEventsWithHandlers(ctx, afterRev, branch, EventHandlers{OnRevision: onRevision})
+}
+
+func (c *Client) SubscribeEventsWithHandlers(ctx context.Context, afterRev int64, branch string, handlers EventHandlers) error {
 	q := url.Values{}
 	q.Set("after", strconv.FormatInt(afterRev, 10))
 	if branch != "" {
@@ -52,10 +61,16 @@ func (c *Client) SubscribeEvents(ctx context.Context, afterRev int64, branch str
 		name := eventName
 		eventName = ""
 		dataLines = nil
-		if name == "revision" && onRevision != nil {
+		switch {
+		case name == "revision" && handlers.OnRevision != nil:
 			var ev RevisionEvent
 			if err := json.Unmarshal([]byte(data), &ev); err == nil && ev.Revision > 0 {
-				onRevision(ev.Revision)
+				handlers.OnRevision(ev.Revision)
+			}
+		case name == "key_revoked" && handlers.OnKeyRevoked != nil:
+			var ev KeyRevokedEvent
+			if err := json.Unmarshal([]byte(data), &ev); err == nil {
+				handlers.OnKeyRevoked(ev)
 			}
 		}
 	}

@@ -476,3 +476,221 @@ func parseAPIError(resp *http.Response) error {
 	}
 	return apiErr
 }
+
+func (c *Client) StatMany(ctx context.Context, paths []string, branch string) (*StatManyResponse, error) {
+	return doJSON[StatManyResponse](c, ctx, http.MethodPost, "/v1/files/stats", nil, StatManyRequest{Paths: paths, Branch: branch})
+}
+
+func (c *Client) openContent(ctx context.Context, path, branch, rangeHeader string) (*http.Response, error) {
+	q := url.Values{"path": {path}}
+	if branch != "" {
+		q.Set("branch", branch)
+	}
+	req, err := c.newRequest(ctx, http.MethodGet, "/v1/files/content", q, nil)
+	if err != nil {
+		return nil, err
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		return nil, parseAPIError(resp)
+	}
+	return resp, nil
+}
+
+func (c *Client) ReadRange(ctx context.Context, path, branch string, start, end int64) ([]byte, int64, error) {
+	rng := fmt.Sprintf("bytes=%d-", start)
+	if end >= start && end >= 0 {
+		rng = fmt.Sprintf("bytes=%d-%d", start, end)
+	}
+	resp, err := c.openContent(ctx, path, branch, rng)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, err
+	}
+	total := int64(len(data))
+	if cr := resp.Header.Get("Content-Range"); cr != "" {
+		if i := strings.LastIndex(cr, "/"); i >= 0 {
+			if v, err := strconv.ParseInt(strings.TrimSpace(cr[i+1:]), 10, 64); err == nil {
+				total = v
+			}
+		}
+	}
+	return data, total, nil
+}
+
+func (c *Client) Download(ctx context.Context, path, branch string, dst io.Writer) (int64, error) {
+	resp, err := c.openContent(ctx, path, branch, "")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return io.Copy(dst, resp.Body)
+}
+
+func (c *Client) WriteContent(ctx context.Context, path, branch string, data io.Reader, opts WriteContentOptions) (*CommitResult, error) {
+	q := url.Values{}
+	q.Set("path", path)
+	if branch != "" {
+		q.Set("branch", branch)
+	}
+	q.Set("mkdirs", strconv.FormatBool(opts.Mkdirs))
+	if opts.Overwrite != nil {
+		q.Set("overwrite", strconv.FormatBool(*opts.Overwrite))
+	}
+	if opts.Offset != nil {
+		q.Set("offset", strconv.FormatInt(*opts.Offset, 10))
+	}
+	if opts.Mode != nil {
+		q.Set("mode", strconv.FormatUint(uint64(*opts.Mode), 10))
+	}
+	req, err := c.newRequest(ctx, http.MethodPut, "/v1/files/content", q, data)
+	if err != nil {
+		return nil, err
+	}
+	ct := opts.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	req.Header.Set("Content-Type", ct)
+	var out CommitResult
+	if err := c.do(req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) Sync(ctx context.Context, branch string) (*SyncResponse, error) {
+	return doJSON[SyncResponse](c, ctx, http.MethodPost, "/v1/files/sync", nil, SyncRequest{Branch: branch})
+}
+
+func (c *Client) Link(ctx context.Context, targetPath, linkPath, branch string) (*CommitResult, error) {
+	return doJSON[CommitResult](c, ctx, http.MethodPost, "/v1/files/link", nil, LinkRequest{TargetPath: targetPath, LinkPath: linkPath, Branch: branch})
+}
+
+func (c *Client) BranchConflicts(ctx context.Context, branchID, targetBranch string) (*BranchConflictsResponse, error) {
+	var q url.Values
+	if targetBranch != "" {
+		q = url.Values{"targetBranch": {targetBranch}}
+	}
+	return doJSON[BranchConflictsResponse](c, ctx, http.MethodGet, "/v1/branches/"+url.PathEscape(branchID)+"/conflicts", q, nil)
+}
+
+func (c *Client) Regions(ctx context.Context) (*RegionsResponse, error) {
+	return doJSON[RegionsResponse](c, ctx, http.MethodGet, "/v1/regions", nil, nil)
+}
+
+func (c *Client) CreateScopedKey(ctx context.Context, req CreateScopedKeyRequest) (*ScopedAccessKey, error) {
+	return doJSON[ScopedAccessKey](c, ctx, http.MethodPost, "/v1/keys", nil, req)
+}
+
+func (c *Client) ListScopedKeys(ctx context.Context, teamID, workspaceID string) (*ListScopedKeysResponse, error) {
+	q := url.Values{}
+	if teamID != "" {
+		q.Set("teamID", teamID)
+	}
+	if workspaceID != "" {
+		q.Set("workspaceID", workspaceID)
+	}
+	return doJSON[ListScopedKeysResponse](c, ctx, http.MethodGet, "/v1/keys", q, nil)
+}
+
+func (c *Client) RevokeScopedKey(ctx context.Context, keyID string) (*RevokeScopedKeyResponse, error) {
+	return doJSON[RevokeScopedKeyResponse](c, ctx, http.MethodDelete, "/v1/keys/"+url.PathEscape(keyID), nil, nil)
+}
+
+const e2eePrefix = "/v1/files/e2ee/"
+
+func (c *Client) InitE2ee(ctx context.Context, req E2eeInitRequest) (*E2eeOwnerState, error) {
+	return doJSON[E2eeOwnerState](c, ctx, http.MethodPost, e2eePrefix+"init", nil, req)
+}
+
+func (c *Client) E2eeOwner(ctx context.Context) (*E2eeOwnerState, error) {
+	return doJSON[E2eeOwnerState](c, ctx, http.MethodGet, e2eePrefix+"owner", nil, nil)
+}
+
+func (c *Client) RequestE2eeAccess(ctx context.Context, req E2eeDeviceRequestInput) (*E2eeDeviceRecord, error) {
+	out, err := doJSON[E2eeDeviceResponse](c, ctx, http.MethodPost, e2eePrefix+"requests", nil, req)
+	if err != nil {
+		return nil, err
+	}
+	return out.Request, nil
+}
+
+func (c *Client) ListE2eeRequests(ctx context.Context, status string) ([]E2eeDeviceRecord, error) {
+	var q url.Values
+	if status != "" {
+		q = url.Values{"status": {status}}
+	}
+	out, err := doJSON[E2eeDevicesResponse](c, ctx, http.MethodGet, e2eePrefix+"requests", q, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out.Devices, nil
+}
+
+func (c *Client) GrantE2eeAccess(ctx context.Context, req E2eeGrantInput) (*E2eeDeviceRecord, error) {
+	out, err := doJSON[E2eeDeviceResponse](c, ctx, http.MethodPost, e2eePrefix+"grants", nil, req)
+	if err != nil {
+		return nil, err
+	}
+	return out.Device, nil
+}
+
+func (c *Client) GetE2eeGrant(ctx context.Context, fingerprint string) (*E2eeDeviceRecord, error) {
+	out, err := doJSON[E2eeDeviceResponse](c, ctx, http.MethodGet, e2eePrefix+"grants/"+url.PathEscape(fingerprint), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out.Device, nil
+}
+
+func (c *Client) RevokeE2eeGrant(ctx context.Context, fingerprint string) (*E2eeDeviceRecord, error) {
+	out, err := doJSON[E2eeDeviceResponse](c, ctx, http.MethodDelete, e2eePrefix+"grants/"+url.PathEscape(fingerprint), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out.Device, nil
+}
+
+func (c *Client) E2eeLog(ctx context.Context) ([]E2eeDeviceRecord, error) {
+	out, err := doJSON[E2eeDevicesResponse](c, ctx, http.MethodGet, e2eePrefix+"log", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out.Devices, nil
+}
+
+func (c *Client) RotateE2eeSigning(ctx context.Context, req E2eeRotateSigningInput) (*E2eeOwnerState, error) {
+	return doJSON[E2eeOwnerState](c, ctx, http.MethodPost, e2eePrefix+"rotate-signing", nil, req)
+}
+
+func (c *Client) LoginCode(ctx context.Context, email string) (*LoginCodeResponse, error) {
+	return doJSON[LoginCodeResponse](c, ctx, http.MethodPost, "/v1/login/code", nil, map[string]string{"email": email})
+}
+
+func (c *Client) LoginVerify(ctx context.Context, email, code, deviceID string) (*LoginResponse, error) {
+	return doJSON[LoginResponse](c, ctx, http.MethodPost, "/v1/login/verify", nil, map[string]string{"email": email, "code": code, "deviceID": deviceID})
+}
+
+func (c *Client) RestoreSession(ctx context.Context, deviceID string) (*LoginResponse, error) {
+	return doJSON[LoginResponse](c, ctx, http.MethodPost, "/v1/session/restore", nil, map[string]string{"deviceID": deviceID})
+}
+
+func (c *Client) TeamState(ctx context.Context, teamID string) (*TeamState, error) {
+	return doJSON[TeamState](c, ctx, http.MethodGet, "/v1/teams/"+url.PathEscape(teamID), nil, nil)
+}
+
+func (c *Client) CreateFileSpace(ctx context.Context, teamID, workspaceID string, req CreateFileSpaceRequest) (*CreateFileSpaceResponse, error) {
+	return doJSON[CreateFileSpaceResponse](c, ctx, http.MethodPost, "/v1/teams/"+url.PathEscape(teamID)+"/workspaces/"+url.PathEscape(workspaceID)+"/file-spaces", nil, req)
+}

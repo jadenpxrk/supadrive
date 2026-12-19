@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"syscall"
 	"time"
 
 	"supadrive/internal/crypto"
@@ -17,7 +19,6 @@ import (
 )
 
 const (
-	maxSlabBytes      = 4 * 1024 * 1024
 	sseInitialBackoff = 250 * time.Millisecond
 	sseMaxBackoff     = 5 * time.Second
 )
@@ -37,6 +38,16 @@ type encryptionKeyFetcher interface {
 type eventSubscriber interface {
 	SubscribeEvents(ctx context.Context, afterRev int64, branch string, onRevision func(int64)) error
 }
+
+type handlerSubscriber interface {
+	SubscribeEventsWithHandlers(ctx context.Context, afterRev int64, branch string, handlers spaceapi.EventHandlers) error
+}
+
+type linkBackend interface {
+	Link(ctx context.Context, targetPath, linkPath, branch string) (*spaceapi.CommitResult, error)
+}
+
+type subscribeFunc func(ctx context.Context, afterRev int64, branch string, handlers spaceapi.EventHandlers) error
 
 type slabRef struct {
 	objectKey     string
@@ -58,6 +69,7 @@ const (
 	opDelete
 	opChmod
 	opPut
+	opLink
 )
 
 type dirtyOp struct {
@@ -73,6 +85,8 @@ type dirtyOp struct {
 	mode        *uint32
 	contentType string
 	gen         uint64
+	linkDir     uint64
+	linkName    string
 }
 
 type preparedOp struct {
@@ -254,6 +268,12 @@ func (e *Engine) flushUpTo(ctx context.Context, targetSeq uint64) error {
 				break
 			}
 			prep := preparedOp{raw: item}
+			if item.op == opLink {
+				if len(batch) == 0 {
+					batch = append(batch, prep)
+				}
+				break
+			}
 			if item.op == opPut {
 				n := e.nodes[item.ino]
 				if n == nil {
@@ -299,7 +319,9 @@ func (e *Engine) flushUpTo(ctx context.Context, targetSeq uint64) error {
 		e.mu.Unlock()
 
 		var execErr error
-		if len(batch) == 1 && batch[0].large {
+		if len(batch) == 1 && batch[0].raw.op == opLink {
+			execErr = e.flushLink(ctx, batch[0].raw)
+		} else if len(batch) == 1 && batch[0].large {
 			execErr = e.flushLargePut(ctx, batch[0])
 		} else {
 			execErr = e.flushBatch(ctx, batch)
@@ -314,6 +336,7 @@ func (e *Engine) flushUpTo(ctx context.Context, targetSeq uint64) error {
 			return execErr
 		}
 		e.removeCompletedOpsLocked(batch)
+		e.recordFlushLocked(batch)
 		e.evictCacheLocked(nil)
 		e.mu.Unlock()
 	}
@@ -349,7 +372,7 @@ func (e *Engine) flushBatch(ctx context.Context, batch []preparedOp) error {
 					if encrypted {
 						entrySize += int64(crypto.EncryptedOverhead)
 					}
-					if end > start && totalSize+entrySize > maxSlabBytes {
+					if end > start && totalSize+entrySize > e.opts.PackBytes {
 						break
 					}
 					totalSize += entrySize
@@ -636,6 +659,53 @@ func (e *Engine) flushLargePut(ctx context.Context, p preparedOp) error {
 	return nil
 }
 
+func (e *Engine) flushLink(ctx context.Context, op dirtyOp) error {
+	lb, ok := e.opts.Backend.(linkBackend)
+	if !ok {
+		return syscall.EPERM
+	}
+	remoteFrom, err := e.encodeRemotePath(op.fromPath)
+	if err != nil {
+		return err
+	}
+	remoteTo, err := e.encodeRemotePath(op.toPath)
+	if err != nil {
+		return err
+	}
+	res, err := lb.Link(ctx, remoteFrom, remoteTo, e.opts.Branch)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if res.Revision > e.lastRevision {
+		e.lastRevision = res.Revision
+	}
+	n := e.nodes[op.ino]
+	if n == nil || res.Item.ID == "" {
+		return nil
+	}
+	key := e.nameKey(op.linkName)
+	if res.Item.InodeID != "" && n.inodeID == "" {
+		n.inodeID = res.Item.InodeID
+		e.inodeIDToIno[n.inodeID] = n.ino
+	}
+	if e.isPrimaryLinkLocked(n, op.linkDir, key) {
+		n.itemID = res.Item.ID
+		e.itemIDToIno[res.Item.ID] = n.ino
+		return nil
+	}
+	for i := range n.extraLinks {
+		l := &n.extraLinks[i]
+		if l.parentIno == op.linkDir && e.nameKey(l.name) == key {
+			l.itemID = res.Item.ID
+			e.itemIDToIno[res.Item.ID] = n.ino
+			break
+		}
+	}
+	return nil
+}
+
 func isUnsupportedSlabError(err error) bool {
 	if errors.Is(err, spaceapi.ErrUnsupported) {
 		return true
@@ -680,6 +750,10 @@ func (e *Engine) applyFlushResultLocked(op dirtyOp, item *spaceapi.FileSpaceItem
 		}
 		if item.Kind == "file" {
 			n.hasRemoteContent = true
+			if item.InodeID != "" && n.inodeID == "" {
+				n.inodeID = item.InodeID
+				e.inodeIDToIno[item.InodeID] = n.ino
+			}
 		}
 	}
 	if op.op == opPut && n.writeGen == op.gen {
@@ -718,33 +792,43 @@ func (e *Engine) pollLoop() {
 		case <-e.stopCh:
 			return
 		case <-ticker.C:
-			_ = e.PollChanges(context.Background())
+			if e.checkAuthCutoff(e.PollChanges(context.Background())) {
+				return
+			}
 		}
 	}
 }
 
-func (e *Engine) sseLoop(ctx context.Context, sub eventSubscriber) {
+func (e *Engine) sseLoop(ctx context.Context, subscribe subscribeFunc) {
 	defer e.wg.Done()
 	backoff := sseInitialBackoff
 
 	for {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || e.AccessCutoff() != "" {
 			return
 		}
 		e.mu.Lock()
 		after := e.lastRevision
 		e.mu.Unlock()
 
-		err := sub.SubscribeEvents(ctx, after, e.opts.Branch, func(rev int64) {
-			e.mu.Lock()
-			stale := rev <= e.lastRevision
-			e.mu.Unlock()
-			if stale {
-				return
-			}
-			_ = e.PollChanges(ctx)
+		err := subscribe(ctx, after, e.opts.Branch, spaceapi.EventHandlers{
+			OnRevision: func(rev int64) {
+				e.mu.Lock()
+				stale := rev <= e.lastRevision
+				e.mu.Unlock()
+				if stale {
+					return
+				}
+				_ = e.PollChanges(ctx)
+			},
+			OnKeyRevoked: func(ev spaceapi.KeyRevokedEvent) {
+				e.handleKeyRevoked(ctx, ev)
+			},
 		})
 		if ctx.Err() != nil {
+			return
+		}
+		if e.checkAuthCutoff(err) {
 			return
 		}
 		if err == nil {
@@ -764,6 +848,57 @@ func (e *Engine) sseLoop(ctx context.Context, sub eventSubscriber) {
 			}
 		}
 	}
+}
+
+func (e *Engine) handleKeyRevoked(ctx context.Context, ev spaceapi.KeyRevokedEvent) {
+	if ev.FileSpaceID != "" && e.opts.FileSpaceID != "" && ev.FileSpaceID != e.opts.FileSpaceID {
+		return
+	}
+	if e.opts.KeyID != "" {
+		for _, id := range ev.KeyIDs {
+			if id == e.opts.KeyID {
+				e.triggerCutoff("MountGrantRevoked")
+				return
+			}
+		}
+		return
+	}
+	e.checkAuthCutoff(e.PollChanges(ctx))
+}
+
+func (e *Engine) checkAuthCutoff(err error) bool {
+	var apiErr *spaceapi.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.StatusCode {
+	case http.StatusUnauthorized:
+		e.triggerCutoff("MountAuthorizationExpired")
+		return true
+	case http.StatusForbidden:
+		e.triggerCutoff("MountGrantRevoked")
+		return true
+	}
+	return false
+}
+
+func (e *Engine) triggerCutoff(reason string) {
+	e.mu.Lock()
+	if e.accessCutoff != "" {
+		e.mu.Unlock()
+		return
+	}
+	e.accessCutoff = reason
+	e.mu.Unlock()
+	if e.opts.OnCutoff != nil {
+		e.opts.OnCutoff(reason)
+	}
+}
+
+func (e *Engine) AccessCutoff() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.accessCutoff
 }
 
 func (e *Engine) PollChanges(ctx context.Context) error {
@@ -849,6 +984,28 @@ func (e *Engine) PollChanges(ctx context.Context) error {
 					if existing == nil || existing.dirty {
 						continue
 					}
+					if ch.ItemID != existing.itemID {
+						for _, l := range existing.extraLinks {
+							if l.itemID == ch.ItemID {
+								if parent, ok := e.nodes[l.parentIno]; ok {
+									key := e.nameKey(l.name)
+									if parent.children[key] == existingIno {
+										delete(parent.children, key)
+										delete(parent.childNames, key)
+									}
+									parent.hydrated = false
+								}
+								e.detachLinkLocked(existing, l.parentIno, e.nameKey(l.name))
+								if existing.nlink > 0 {
+									existing.nlink--
+								}
+								invalidations = append(invalidations, Invalidation{Ino: existingIno, ParentIno: l.parentIno, Name: l.name})
+								break
+							}
+						}
+						e.lastRevision = ch.Revision
+						continue
+					}
 					parentIno := existing.parentIno
 					oldName := existing.name
 					if parent, ok := e.nodes[parentIno]; ok {
@@ -859,12 +1016,16 @@ func (e *Engine) PollChanges(ctx context.Context) error {
 						}
 						parent.hydrated = false
 					}
-					existing.unlinked = true
-					existing.parentIno = 0
-					if existing.openHandles == 0 {
-						e.dropCacheLocked(existing)
-						delete(e.nodes, existingIno)
-						delete(e.itemIDToIno, ch.ItemID)
+					if e.detachLinkLocked(existing, parentIno, e.nameKey(oldName)) {
+						if existing.nlink > 0 {
+							existing.nlink--
+						}
+					} else {
+						existing.unlinked = true
+						existing.parentIno = 0
+						if existing.openHandles == 0 {
+							e.forgetNodeLocked(existing)
+						}
 					}
 					invalidations = append(invalidations, Invalidation{Ino: existingIno, ParentIno: parentIno, Name: oldName})
 				}

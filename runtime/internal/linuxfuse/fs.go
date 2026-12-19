@@ -132,6 +132,14 @@ func (r *inodeRegistry) set(ino uint64, n *node) {
 	r.mu.Unlock()
 }
 
+func (r *inodeRegistry) setIfAbsent(ino uint64, n *node) {
+	r.mu.Lock()
+	if r.nodes[ino] == nil {
+		r.nodes[ino] = n
+	}
+	r.mu.Unlock()
+}
+
 func (r *inodeRegistry) get(ino uint64) *node {
 	r.mu.RLock()
 	n := r.nodes[ino]
@@ -193,7 +201,7 @@ func (n *node) newChild(ctx context.Context, attr posixfs.Attr) *fs.Inode {
 		Ino:  attr.Ino,
 	})
 	if n.registry != nil {
-		n.registry.set(attr.Ino, child)
+		n.registry.setIfAbsent(attr.Ino, child)
 	}
 	return inode
 }
@@ -336,13 +344,17 @@ func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 	return 0
 }
 
-func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, _ *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
-	var targetIno uint64
-	if t, ok := target.(*node); ok {
-		targetIno = t.ino
+func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	t, ok := target.(*node)
+	if !ok {
+		return nil, syscall.EXDEV
 	}
-	_, err := n.engine.Link(ctx, targetIno, n.ino, name)
-	return nil, toErrno(err)
+	attr, err := n.engine.Link(context.WithoutCancel(ctx), t.ino, n.ino, name)
+	if err != nil {
+		return nil, toErrno(err)
+	}
+	fillAttr(&out.Attr, attr)
+	return t.EmbeddedInode(), 0
 }
 
 func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
