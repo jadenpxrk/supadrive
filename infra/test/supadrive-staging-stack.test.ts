@@ -3,7 +3,11 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { SupadriveStagingStack } from "../lib/supadrive-staging-stack.js";
+import {
+  SupadriveStagingStack,
+  type SupadriveApiScalingProps,
+  type SupadriveDatabaseScalingProps,
+} from "../lib/supadrive-staging-stack.js";
 
 function stagingTemplate(): Template {
   const app = new App();
@@ -37,6 +41,20 @@ function byoTemplate(byoStorageRoleArns: string[]): Template {
     allowedLoginEmails: ["owner@example.com"],
     domainName: "api.staging.supadrive.app",
     byoStorageRoleArns,
+    env: { account: "111111111111", region: "us-east-1" },
+  }));
+}
+
+function scalingTemplate(options: {
+  databaseScaling?: SupadriveDatabaseScalingProps;
+  apiScaling?: SupadriveApiScalingProps;
+}): Template {
+  const app = new App();
+  return Template.fromStack(new SupadriveStagingStack(app, "ScalingStaging", {
+    alertEmail: "alerts@example.com",
+    allowedLoginEmails: ["owner@example.com"],
+    domainName: "api.staging.supadrive.app",
+    ...options,
     env: { account: "111111111111", region: "us-east-1" },
   }));
 }
@@ -200,5 +218,105 @@ describe("SupadriveStagingStack", () => {
   it("rejects malformed BYO storage role ARNs", () => {
     expect(() => byoTemplate(["arn:aws:iam::bad:role/x"])).toThrow("Invalid BYO storage role ARN");
     expect(() => byoTemplate(["*"])).toThrow("Invalid BYO storage role ARN");
+  }, 20_000);
+
+  it("provisions RDS Proxy, multi-AZ primary, read replicas, and pool env vars when databaseScaling is set", () => {
+    const scaled = scalingTemplate({
+      databaseScaling: {
+        multiAz: true,
+        rdsProxy: true,
+        readReplicaCount: 2,
+        instanceType: "r6g.large",
+        readReplicaInstanceType: "r6g.large",
+        poolMax: 30,
+        readPoolMax: 40,
+      },
+    });
+
+    scaled.resourceCountIs("AWS::RDS::DBProxy", 1);
+    scaled.hasResourceProperties("AWS::RDS::DBProxy", {
+      RequireTLS: true,
+    });
+    scaled.resourceCountIs("AWS::RDS::DBInstance", 3);
+    scaled.hasResourceProperties("AWS::RDS::DBInstance", {
+      DBInstanceClass: "db.r6g.large",
+      MultiAZ: true,
+      PubliclyAccessible: false,
+      StorageEncrypted: true,
+    });
+    const replicas = Object.values(scaled.findResources("AWS::RDS::DBInstance")).filter(
+      (resource) => Boolean((resource.Properties as Record<string, unknown>).SourceDBInstanceIdentifier),
+    );
+    expect(replicas).toHaveLength(2);
+    scaled.hasOutput("DatabaseProxyEndpoint", {});
+    scaled.hasOutput("DatabaseReadReplicaEndpoints", {});
+
+    const renderedTemplate = JSON.stringify(scaled.toJSON());
+    expect(renderedTemplate).toContain("DATABASE_DIRECT_URL=%s");
+    expect(renderedTemplate).toContain("DATABASE_READ_URL=%s");
+    expect(renderedTemplate).toContain("DATABASE_POOL_MAX=30");
+    expect(renderedTemplate).toContain("DATABASE_READ_POOL_MAX=40");
+  }, 20_000);
+
+  it("provisions an ALB and Auto Scaling Group without EIP or Caddy when apiScaling is set", () => {
+    const certificateArn = "arn:aws:acm:us-east-1:111111111111:certificate/12345678-1234-1234-1234-123456789012";
+    const scaled = scalingTemplate({
+      apiScaling: {
+        minCapacity: 2,
+        maxCapacity: 6,
+        certificateArn,
+      },
+    });
+
+    scaled.resourceCountIs("AWS::ElasticLoadBalancingV2::LoadBalancer", 1);
+    scaled.resourceCountIs("AWS::AutoScaling::AutoScalingGroup", 1);
+    scaled.resourceCountIs("AWS::EC2::EIP", 0);
+    scaled.resourceCountIs("AWS::EC2::Instance", 0);
+    scaled.hasResourceProperties("AWS::AutoScaling::AutoScalingGroup", {
+      MinSize: "2",
+      MaxSize: "6",
+    });
+    scaled.hasResourceProperties("AWS::ElasticLoadBalancingV2::TargetGroup", {
+      Port: 8080,
+      Protocol: "HTTP",
+      HealthCheckPath: "/readyz",
+      HealthCheckIntervalSeconds: 15,
+      Matcher: { HttpCode: "200" },
+    });
+    scaled.hasResourceProperties("AWS::ElasticLoadBalancingV2::Listener", {
+      Port: 443,
+      Protocol: "HTTPS",
+      Certificates: [{ CertificateArn: certificateArn }],
+    });
+    scaled.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      MetricName: "UnHealthyHostCount",
+      Threshold: 1,
+    });
+    scaled.hasOutput("ApiLoadBalancerDnsName", {});
+
+    const renderedTemplate = JSON.stringify(scaled.toJSON());
+    expect(renderedTemplate).not.toContain("supadrive-caddy");
+    expect(renderedTemplate).not.toContain("Caddyfile");
+    expect(renderedTemplate).not.toContain("/opt/supadrive/master.key");
+    expect(renderedTemplate).toContain("SUPADRIVE_MASTER_KEY_BASE64 is required in the application secret when apiScaling is enabled.");
+    expect(renderedTemplate).toContain("--publish 0.0.0.0:8080:8080");
+  }, 20_000);
+
+  it("rejects invalid databaseScaling and apiScaling options", () => {
+    const certificateArn = "arn:aws:acm:us-east-1:111111111111:certificate/12345678-1234-1234-1234-123456789012";
+    expect(() => scalingTemplate({ databaseScaling: { readReplicaCount: -1 } })).toThrow("Invalid readReplicaCount");
+    expect(() => scalingTemplate({ databaseScaling: { readReplicaCount: 6 } })).toThrow("Invalid readReplicaCount");
+    expect(() => scalingTemplate({ databaseScaling: { readReplicaCount: 1.5 } })).toThrow("Invalid readReplicaCount");
+    expect(() => scalingTemplate({ databaseScaling: { poolMax: 0 } })).toThrow("Invalid poolMax");
+    expect(() => scalingTemplate({ databaseScaling: { readPoolMax: -2 } })).toThrow("Invalid readPoolMax");
+    expect(() => scalingTemplate({
+      apiScaling: { minCapacity: 0, maxCapacity: 2, certificateArn },
+    })).toThrow("Invalid apiScaling.minCapacity");
+    expect(() => scalingTemplate({
+      apiScaling: { minCapacity: 3, maxCapacity: 2, certificateArn },
+    })).toThrow("Invalid apiScaling.maxCapacity");
+    expect(() => scalingTemplate({
+      apiScaling: { minCapacity: 1, maxCapacity: 2, certificateArn: "not-an-arn" },
+    })).toThrow("Invalid apiScaling.certificateArn");
   }, 20_000);
 });
