@@ -72,15 +72,12 @@ api_json() {
   curl "${args[@]}"
 }
 
-start_mount() {
-  local key="$1"
-  local mp="$2"
-  local cache_name="$3"
-  shift 3
-  local cache_dir="${TMP_DIR}/cache-${cache_name}"
-  local log="${TMP_DIR}/mount-${cache_name}.log"
-  mkdir -p "$mp" "$cache_dir"
-  supadrive mount --api "$API" --key "$key" --cache-dir "$cache_dir" "$@" "$mp" >"$log" 2>&1 &
+track_mount() {
+  local mp="$1"
+  local log="$2"
+  shift 2
+  mkdir -p "$mp"
+  "$@" >"$log" 2>&1 &
   local pid=$!
   MOUNT_POINTS+=("$mp")
   MOUNT_PIDS+=("$pid")
@@ -104,6 +101,75 @@ start_mount() {
   done
   cat "$log" >&2 || true
   fail "timed out waiting for mount ${mp}"
+}
+
+start_mount() {
+  local key="$1"
+  local mp="$2"
+  local cache_name="$3"
+  shift 3
+  local cache_dir="${TMP_DIR}/cache-${cache_name}"
+  mkdir -p "$cache_dir"
+  track_mount "$mp" "${TMP_DIR}/mount-${cache_name}.log" \
+    supadrive mount --api "$API" --key "$key" --cache-dir "$cache_dir" "$@" "$mp"
+}
+
+last_mount_pid() {
+  echo "${MOUNT_PIDS[${#MOUNT_PIDS[@]}-1]}"
+}
+
+wait_until() {
+  local timeout_s="$1"
+  shift
+  local deadline=$(( $(date +%s) + timeout_s ))
+  until "$@" >/dev/null 2>&1; do
+    if (( $(date +%s) >= deadline )); then
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+process_gone() {
+  ! kill -0 "$1" 2>/dev/null
+}
+
+mount_released() {
+  [[ "$(stat -c %d "$1" 2>/dev/null)" == "$(stat -c %d "$(dirname "$1")")" ]]
+}
+
+mount_registered() {
+  supadrive mounts --json | jq -e --arg mp "$1" 'any(.mounts[]; .mountpoint == $mp and .status == "Mounted")'
+}
+
+nlink_is() {
+  [[ "$(stat -c %h "$1")" == "$2" ]]
+}
+
+http_status() {
+  curl -s -o /dev/null -w '%{http_code}' "$@"
+}
+
+mcp_rpc() {
+  local method="$1"
+  local params="$2"
+  local body
+  body="$(jq -n --arg method "$method" --argjson params "$params" '{jsonrpc: "2.0", id: 1, method: $method, params: $params}')"
+  curl -fsS -X POST "${API}/mcp" \
+    -H "Authorization: Bearer ${MAIN_KEY}" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d "$body"
+}
+
+mcp_tool() {
+  local name="$1"
+  local args="$2"
+  local resp
+  resp="$(mcp_rpc tools/call "$(jq -n --arg name "$name" --argjson args "$args" '{name: $name, arguments: $args}')")"
+  printf '%s' "$resp" | jq -e '.error == null and (.result.isError // false) == false' >/dev/null \
+    || fail "MCP tool ${name} failed: ${resp}"
+  printf '%s' "$resp" | jq -c '.result.content[0].text | fromjson'
 }
 
 fsync_path() {
@@ -554,5 +620,256 @@ fi
 HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${E2EE_SPACE_KEY}" "${API}/v1/files/content?path=/secret-dir/top-secret.txt")"
 [[ "$HTTP_CODE" == "403" ]] || fail "expected 403 on client_e2ee /v1/files/content, got ${HTTP_CODE}"
 echo "verified client_e2ee metadata blindness, 403 content block, and cross-mount decrypt"
+
+step "5. Hosted Streamable HTTP MCP"
+MCP_INIT="$(mcp_rpc initialize '{"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "fuse-e2e", "version": "1"}}')"
+printf '%s' "$MCP_INIT" | jq -e '.result.serverInfo.name == "supadrive-mcp" and (.result.protocolVersion | length > 0)' >/dev/null \
+  || fail "MCP initialize failed: ${MCP_INIT}"
+MCP_TOOLS="$(mcp_rpc tools/list '{}')"
+for tool in list_entries stat stat_many read_file write_file fork_branch branch_conflicts land_branch; do
+  printf '%s' "$MCP_TOOLS" | jq -e --arg t "$tool" 'any(.result.tools[]; .name == $t)' >/dev/null \
+    || fail "MCP tools/list is missing ${tool}"
+done
+mcp_tool write_file '{"path": "/mcp/notes.txt", "content": "hello mcp world", "mkdirs": true}' >/dev/null
+mcp_tool write_file '{"path": "/mcp/notes.txt", "content": "MCP", "offset": 6}' >/dev/null
+MCP_READ="$(mcp_tool read_file '{"path": "/mcp/notes.txt", "range": {"start": 6, "end": 8}}')"
+printf '%s' "$MCP_READ" | jq -e '.content == "MCP" and .totalSize == 15 and .start == 6 and .end == 8' >/dev/null \
+  || fail "MCP read_file range mismatch: ${MCP_READ}"
+MCP_FULL="$(mcp_tool read_file '{"path": "/mcp/notes.txt"}')"
+printf '%s' "$MCP_FULL" | jq -e '.content == "hello MCP world"' >/dev/null || fail "MCP offset patch mismatch: ${MCP_FULL}"
+MCP_STATS="$(mcp_tool stat_many '{"paths": ["/mcp/notes.txt", "/mcp/missing.txt"]}')"
+printf '%s' "$MCP_STATS" | jq -e '.results[0].status == 200 and .results[0].item.sizeBytes == 15 and .results[1].status == 404' >/dev/null \
+  || fail "MCP stat_many mismatch: ${MCP_STATS}"
+MCP_BRANCH="$(mcp_tool fork_branch '{"name": "mcp-feat"}')"
+printf '%s' "$MCP_BRANCH" | jq -e '.id == "mcp-feat"' >/dev/null || fail "MCP fork_branch mismatch: ${MCP_BRANCH}"
+mcp_tool write_file '{"path": "/mcp/from-branch.txt", "content": "landed via mcp", "mkdirs": true, "branch": "mcp-feat"}' >/dev/null
+MCP_CONFLICTS="$(mcp_tool branch_conflicts '{"branchName": "mcp-feat"}')"
+printf '%s' "$MCP_CONFLICTS" | jq -e '.canLand == true and (.conflicts | length == 0) and .createCount >= 1' >/dev/null \
+  || fail "MCP branch_conflicts mismatch: ${MCP_CONFLICTS}"
+MCP_LAND="$(mcp_tool land_branch '{"branchName": "mcp-feat"}')"
+printf '%s' "$MCP_LAND" | jq -e '.landed == true' >/dev/null || fail "MCP land_branch mismatch: ${MCP_LAND}"
+MCP_LANDED="$(mcp_tool read_file '{"path": "/mcp/from-branch.txt"}')"
+printf '%s' "$MCP_LANDED" | jq -e '.content == "landed via mcp"' >/dev/null || fail "MCP landed file missing on main: ${MCP_LANDED}"
+wait_for_content /mnt/agent-1/mcp/notes.txt "hello MCP world" 10000 >/dev/null
+echo "verified MCP initialize, tools/list, write_file offset, read_file range, stat_many, fork, conflicts, and land"
+
+step "6. Mountless files CLI, HTTP Range, overwrite=false, regions, and resumable upload"
+CLI_ARGS=(--api "$API" --key "$MAIN_KEY")
+supadrive drive regions "${CLI_ARGS[@]}" --json | jq -e '(.regions | length > 0) and (.multiZoneRegions | type == "array")' >/dev/null \
+  || fail "drive regions returned no regions"
+
+CLI_SMALL="${TMP_DIR}/cli-small.txt"
+printf 'hello-cli-small' > "$CLI_SMALL"
+supadrive files put "${CLI_ARGS[@]}" --mkdirs --json "$CLI_SMALL" /cli/small.txt | jq -e '.item.sizeBytes == 15' >/dev/null \
+  || fail "files put small mismatch"
+if supadrive files put "${CLI_ARGS[@]}" "$CLI_SMALL" /cli/small.txt >/dev/null 2>&1; then
+  fail "files put without --overwrite replaced an existing file"
+fi
+COLLISION_CODE="$(http_status -X PUT -H "Authorization: Bearer ${MAIN_KEY}" -H "Content-Type: application/octet-stream" \
+  --data-binary @"$CLI_SMALL" "${API}/v1/files/content?path=/cli/small.txt&overwrite=false")"
+[[ "$COLLISION_CODE" == "409" ]] || fail "expected 409 on overwrite=false collision, got ${COLLISION_CODE}"
+
+printf 'CL' > "${TMP_DIR}/cli-patch.txt"
+supadrive files put "${CLI_ARGS[@]}" --offset 6 "${TMP_DIR}/cli-patch.txt" /cli/small.txt >/dev/null
+[[ "$(supadrive files get "${CLI_ARGS[@]}" /cli/small.txt)" == "hello-CLi-small" ]] || fail "files put --offset patch mismatch"
+[[ "$(supadrive files get "${CLI_ARGS[@]}" --range 0-4 /cli/small.txt)" == "hello" ]] || fail "files get --range mismatch"
+RANGE_BODY="${TMP_DIR}/range-body.txt"
+RANGE_CODE="$(curl -s -o "$RANGE_BODY" -w '%{http_code}' -H "Authorization: Bearer ${MAIN_KEY}" -H "Range: bytes=6-8" \
+  "${API}/v1/files/content?path=/cli/small.txt")"
+[[ "$RANGE_CODE" == "206" && "$(cat "$RANGE_BODY")" == "CLi" ]] || fail "expected 206 with CLi, got ${RANGE_CODE} '$(cat "$RANGE_BODY")'"
+OOB_CODE="$(http_status -H "Authorization: Bearer ${MAIN_KEY}" -H "Range: bytes=1000-2000" "${API}/v1/files/content?path=/cli/small.txt")"
+[[ "$OOB_CODE" == "416" ]] || fail "expected 416 on out-of-bounds Range, got ${OOB_CODE}"
+
+CLI_LARGE="${TMP_DIR}/cli-large.bin"
+head -c 655360 /dev/urandom > "$CLI_LARGE"
+CLI_LARGE_SHA="$(sha256sum "$CLI_LARGE" | awk '{print $1}')"
+supadrive files put "${CLI_ARGS[@]}" --json "$CLI_LARGE" /cli/large.bin | jq -e '.item.sizeBytes == 655360' >/dev/null \
+  || fail "files put large mismatch"
+supadrive files get "${CLI_ARGS[@]}" -o "${TMP_DIR}/cli-large.out" /cli/large.bin >/dev/null
+[[ "$(sha256sum "${TMP_DIR}/cli-large.out" | awk '{print $1}')" == "$CLI_LARGE_SHA" ]] || fail "presigned large upload readback mismatch"
+wait_for_sha256 /mnt/agent-2/cli/large.bin "$CLI_LARGE_SHA" 15000
+
+supadrive files stat "${CLI_ARGS[@]}" --json /cli/small.txt | jq -e '.item.kind == "file" and .item.sizeBytes == 15' >/dev/null \
+  || fail "files stat mismatch"
+supadrive files ls "${CLI_ARGS[@]}" --json /cli | jq -e '[.items[].name] | (index("small.txt") != null) and (index("large.bin") != null)' >/dev/null \
+  || fail "files ls missing entries"
+supadrive files mv "${CLI_ARGS[@]}" --json /cli/small.txt /cli/moved.txt >/dev/null
+if supadrive files stat "${CLI_ARGS[@]}" /cli/small.txt >/dev/null 2>&1; then
+  fail "files mv left the source path behind"
+fi
+[[ "$(supadrive files get "${CLI_ARGS[@]}" /cli/moved.txt)" == "hello-CLi-small" ]] || fail "files mv content mismatch"
+supadrive files rm "${CLI_ARGS[@]}" --json /cli/moved.txt | jq -e '.deletedCount >= 1' >/dev/null || fail "files rm mismatch"
+if supadrive files stat "${CLI_ARGS[@]}" /cli/moved.txt >/dev/null 2>&1; then
+  fail "files rm left the path behind"
+fi
+supadrive files sync "${CLI_ARGS[@]}" --json | jq -e '.synced == true' >/dev/null || fail "files sync mismatch"
+
+UPLOAD_SRC="${TMP_DIR}/upload-src"
+mkdir -p "${UPLOAD_SRC}/nested"
+printf 'upload-a' > "${UPLOAD_SRC}/a.txt"
+printf 'upload-b' > "${UPLOAD_SRC}/b.txt"
+printf 'upload-c' > "${UPLOAD_SRC}/nested/c.txt"
+UPLOAD_STATE="${TMP_DIR}/upload-state"
+UPLOAD_JSON="$(SUPADRIVE_STATE_DIR="$UPLOAD_STATE" supadrive upload "${CLI_ARGS[@]}" --into /uploads --json "$UPLOAD_SRC")"
+printf '%s' "$UPLOAD_JSON" | jq -e '.status == "completed" and .total == 3 and .uploaded == 3 and .skipped == 0' >/dev/null \
+  || fail "upload summary mismatch: ${UPLOAD_JSON}"
+UPLOAD_ID="$(printf '%s' "$UPLOAD_JSON" | jq -r '.id')"
+SUPADRIVE_STATE_DIR="$UPLOAD_STATE" supadrive upload --list --json | jq -e --arg id "$UPLOAD_ID" 'any(.uploads[]; .id == $id and .status == "completed")' >/dev/null \
+  || fail "upload --list missing ${UPLOAD_ID}"
+RESUME_JSON="$(SUPADRIVE_STATE_DIR="$UPLOAD_STATE" supadrive upload "${CLI_ARGS[@]}" --resume "$UPLOAD_ID" --json)"
+printf '%s' "$RESUME_JSON" | jq -e '.status == "completed" and .uploaded == 0 and .skipped == 3' >/dev/null \
+  || fail "upload --resume did not skip completed files: ${RESUME_JSON}"
+wait_for_content /mnt/agent-1/uploads/upload-src/nested/c.txt 'upload-c' 10000 >/dev/null
+echo "verified files CLI, 206/416 ranges, 409 collision, presigned upload, and resumable upload"
+
+step "7. POSIX hard links on Linux FUSE"
+printf 'hardlink-v1' > /mnt/agent-1/hl-a.txt
+fsync_path /mnt/agent-1/hl-a.txt
+ln /mnt/agent-1/hl-a.txt /mnt/agent-1/hl-b.txt
+[[ "$(stat -c %i /mnt/agent-1/hl-a.txt)" == "$(stat -c %i /mnt/agent-1/hl-b.txt)" ]] || fail "hard link inode mismatch"
+wait_until 5 nlink_is /mnt/agent-1/hl-a.txt 2 || fail "expected nlink 2 on hl-a.txt, got $(stat -c %h /mnt/agent-1/hl-a.txt)"
+HL_V2="hardlink-v2-$$"
+printf '%s' "$HL_V2" > /mnt/agent-1/hl-b.txt
+fsync_path /mnt/agent-1/hl-b.txt
+[[ "$(cat /mnt/agent-1/hl-a.txt)" == "$HL_V2" ]] || fail "write through hl-b.txt not visible on hl-a.txt"
+wait_for_content /mnt/agent-2/hl-a.txt "$HL_V2" 10000 >/dev/null
+wait_for_content /mnt/agent-2/hl-b.txt "$HL_V2" 10000 >/dev/null
+rm /mnt/agent-1/hl-a.txt
+sync
+wait_until 5 nlink_is /mnt/agent-1/hl-b.txt 1 || fail "expected nlink 1 on hl-b.txt after unlink, got $(stat -c %h /mnt/agent-1/hl-b.txt)"
+[[ "$(cat /mnt/agent-1/hl-b.txt)" == "$HL_V2" ]] || fail "hl-b.txt content lost after unlinking hl-a.txt"
+wait_until 10 test ! -e /mnt/agent-2/hl-a.txt || fail "hl-a.txt still visible on agent-2 after unlink"
+wait_until 10 nlink_is /mnt/agent-2/hl-b.txt 1 || fail "expected nlink 1 on agent-2 hl-b.txt, got $(stat -c %h /mnt/agent-2/hl-b.txt)"
+wait_for_content /mnt/agent-2/hl-b.txt "$HL_V2" 10000 >/dev/null
+echo "verified shared inode, nlink accounting, write-through, and unlink survival across mounts"
+
+step "8. Hierarchical keys, cascade revoke, pack size, observe, mounts, trim, prefetch, and live disconnect"
+ADMIN_JSON="$(supadrive keys create --for-workspace --access admin --name e2e-ws-admin --api "$API" \
+  --team "$TEAM_ID" --workspace "$WORKSPACE_ID" --key "$SESSION_TOKEN" --json)"
+ADMIN_KEY_ID="$(printf '%s' "$ADMIN_JSON" | jq -r '.id')"
+ADMIN_SECRET="$(printf '%s' "$ADMIN_JSON" | jq -r '.secret')"
+[[ -n "$ADMIN_SECRET" && "$ADMIN_SECRET" != "null" ]] || fail "workspace admin key has no secret"
+CHILD_JSON="$(supadrive keys create --name e2e-child --access write --api "$API" --space "$MAIN_SPACE_ID" --key "$ADMIN_SECRET" --json)"
+CHILD_KEY_ID="$(printf '%s' "$CHILD_JSON" | jq -r '.id')"
+CHILD_SECRET="$(printf '%s' "$CHILD_JSON" | jq -r '.secret')"
+printf '%s' "$CHILD_JSON" | jq -e --arg parent "$ADMIN_KEY_ID" --arg space "$MAIN_SPACE_ID" \
+  '.parentKeyID == $parent and .fileSpaceID == $space and .access == "write"' >/dev/null \
+  || fail "child key scope mismatch"
+
+start_mount "$CHILD_SECRET" /mnt/revoked-1 revoked-1 --pack-size 8M --observe --wait --json
+REVOKED_PID="$(last_mount_pid)"
+wait_until 10 mount_registered /mnt/revoked-1 || fail "/mnt/revoked-1 never reported Mounted"
+wait_until 10 grep -q '"packBytes": 8388608' "${TMP_DIR}/mount-revoked-1.log" || fail "/mnt/revoked-1 did not report packBytes 8388608"
+CHILD_PAYLOAD="child-key-$$"
+printf '%s' "$CHILD_PAYLOAD" > /mnt/revoked-1/child-key.txt
+fsync_path /mnt/revoked-1/child-key.txt
+wait_for_content /mnt/agent-1/child-key.txt "$CHILD_PAYLOAD" 10000 >/dev/null
+
+OBSERVE_URL="$(supadrive mounts --json | jq -r '.mounts[] | select(.mountpoint == "/mnt/revoked-1") | .observe_url // empty')"
+[[ -n "$OBSERVE_URL" ]] || fail "mounts --json has no observe_url for /mnt/revoked-1"
+curl -fsS "${OBSERVE_URL}api/stats" | jq -e '.mountpoint == "/mnt/revoked-1" and (.pending_bytes | type == "number")' >/dev/null \
+  || fail "observe stats mismatch at ${OBSERVE_URL}"
+supadrive prefetch --blobs --json /mnt/revoked-1 | jq -e '.files >= 1 and .failed == 0' >/dev/null || fail "prefetch --blobs mismatch"
+supadrive trim --json /mnt/revoked-1 | jq -e '(.evicted_files | type == "number") and (.freed_bytes | type == "number")' >/dev/null \
+  || fail "trim mismatch"
+
+REVOKE_JSON="$(supadrive keys revoke --for-workspace --api "$API" --team "$TEAM_ID" --workspace "$WORKSPACE_ID" \
+  --key "$SESSION_TOKEN" --json "$ADMIN_KEY_ID")"
+printf '%s' "$REVOKE_JSON" | jq -e --arg a "$ADMIN_KEY_ID" --arg c "$CHILD_KEY_ID" \
+  'any(.revokedIDs[]; . == $a) and any(.revokedIDs[]; . == $c)' >/dev/null \
+  || fail "cascade revoke missing parent or child: ${REVOKE_JSON}"
+wait_until 10 process_gone "$REVOKED_PID" || fail "/mnt/revoked-1 mount process still running 10s after revoke"
+REVOKED_RC=0
+wait "$REVOKED_PID" || REVOKED_RC=$?
+[[ "$REVOKED_RC" == "0" ]] || fail "/mnt/revoked-1 mount process exited with ${REVOKED_RC}"
+mount_released /mnt/revoked-1 || fail "/mnt/revoked-1 is still mounted after revoke"
+echo "verified cascade revoke of ${ADMIN_KEY_ID} and ${CHILD_KEY_ID} disconnected /mnt/revoked-1"
+
+step "9. Hosted drive sharing with host tokens and remote mounts"
+start_mount "$MAIN_KEY" /mnt/hosted-1 hosted-1 --host --wait
+wait_until 10 mount_registered /mnt/hosted-1 || fail "/mnt/hosted-1 never reported Mounted"
+supadrive host token create --name rw --ttl 1h --json /mnt/hosted-1 > "${TMP_DIR}/rw.token"
+supadrive host token create --name ro --read-only --ttl 1h --json /mnt/hosted-1 > "${TMP_DIR}/ro.token"
+jq -e '.readOnly == false and (.url | length > 0)' "${TMP_DIR}/rw.token" >/dev/null || fail "rw host token file mismatch"
+jq -e '.readOnly == true' "${TMP_DIR}/ro.token" >/dev/null || fail "ro host token file mismatch"
+supadrive host token list --json /mnt/hosted-1 | jq -e '([.tokens[].name] | index("rw") != null and index("ro") != null)' >/dev/null \
+  || fail "host token list is missing rw or ro"
+
+track_mount /mnt/remote-1 "${TMP_DIR}/mount-remote-1.log" \
+  supadrive remote mount --token-file "${TMP_DIR}/rw.token" --cache-dir "${TMP_DIR}/cache-remote-1" /mnt/remote-1
+REMOTE_PID="$(last_mount_pid)"
+REMOTE_PAYLOAD="from-remote-$$"
+printf '%s' "$REMOTE_PAYLOAD" > /mnt/remote-1/from-remote.txt
+fsync_path /mnt/remote-1/from-remote.txt
+wait_for_content /mnt/agent-1/from-remote.txt "$REMOTE_PAYLOAD" 15000 >/dev/null
+wait_until 10 mount_registered /mnt/remote-1 || fail "/mnt/remote-1 never reported Mounted"
+supadrive remote list --json | jq -e 'any(.mounts[]; .mountpoint == "/mnt/remote-1" and .remote == true)' >/dev/null \
+  || fail "remote list is missing /mnt/remote-1"
+REMOTE_UNMOUNT_OUT="$(supadrive remote unmount /mnt/remote-1)"
+[[ "$REMOTE_UNMOUNT_OUT" == *"Everything was uploaded"* ]] || fail "remote unmount output mismatch: ${REMOTE_UNMOUNT_OUT}"
+wait_until 15 process_gone "$REMOTE_PID" || fail "remote mount process still running after remote unmount"
+mount_released /mnt/remote-1 || fail "/mnt/remote-1 is still mounted after remote unmount"
+
+HOST_URL="$(jq -r '.url' "${TMP_DIR}/ro.token")"
+RO_SECRET="$(jq -r '.token' "${TMP_DIR}/ro.token")"
+RO_ID="$(jq -r '.id' "${TMP_DIR}/ro.token")"
+RO_READ_CODE="$(http_status -H "Authorization: Bearer ${RO_SECRET}" "${HOST_URL}/v1/files/stat?path=/from-remote.txt")"
+[[ "$RO_READ_CODE" == "200" ]] || fail "expected 200 on read-only host token stat, got ${RO_READ_CODE}"
+RO_WRITE_CODE="$(http_status -X PUT -H "Authorization: Bearer ${RO_SECRET}" -H "Content-Type: application/octet-stream" \
+  --data-binary 'denied' "${HOST_URL}/v1/files/content?path=/ro-denied.txt")"
+[[ "$RO_WRITE_CODE" == "403" ]] || fail "expected 403 on read-only host token write, got ${RO_WRITE_CODE}"
+supadrive host token revoke --json /mnt/hosted-1 "$RO_ID" | jq -e '.revoked == true' >/dev/null || fail "host token revoke mismatch"
+RO_REVOKED_CODE="$(http_status -H "Authorization: Bearer ${RO_SECRET}" "${HOST_URL}/v1/files/stat?path=/from-remote.txt")"
+[[ "$RO_REVOKED_CODE" == "401" ]] || fail "expected 401 after host token revoke, got ${RO_REVOKED_CODE}"
+echo "verified host tokens, remote mount write-through, remote unmount, read-only 403, and revoke"
+
+step "10. Multi-device E2EE key exchange"
+MULTI_E2EE_ID="$(create_space "e2ee-multi" "client_e2ee")"
+MULTI_E2EE_KEY="$(mint_key "$MULTI_E2EE_ID" "e2e-multi")"
+DEV1_STATE="${TMP_DIR}/dev1"
+DEV2_STATE="${TMP_DIR}/dev2"
+RECOVERY_FILE="${TMP_DIR}/recovery.json"
+mkdir -p "$DEV1_STATE" "$DEV2_STATE"
+OWNER_ARGS=(--api "$API" --key "$SESSION_TOKEN" --team "$TEAM_ID" --workspace "$WORKSPACE_ID" --space "$MULTI_E2EE_ID")
+DEVICE_ARGS=(--api "$API" --key "$MULTI_E2EE_KEY")
+
+INIT_JSON="$(SUPADRIVE_STATE_DIR="$DEV1_STATE" supadrive drive keys init --recovery-file "$RECOVERY_FILE" "${OWNER_ARGS[@]}" --json)"
+printf '%s' "$INIT_JSON" | jq -e '.initialized == true and .signingGeneration == 1' >/dev/null || fail "drive keys init mismatch: ${INIT_JSON}"
+OWNER_FP="$(printf '%s' "$INIT_JSON" | jq -r '.ownerFingerprint')"
+SUPADRIVE_STATE_DIR="$DEV1_STATE" supadrive drive keys owner "${OWNER_ARGS[@]}" --json \
+  | jq -e --arg fp "$OWNER_FP" '.ownerFingerprint == $fp and .signingGeneration == 1' >/dev/null \
+  || fail "drive keys owner mismatch"
+
+SUPADRIVE_STATE_DIR="$DEV1_STATE" start_mount "$MULTI_E2EE_KEY" /mnt/e2ee-dev1 e2ee-dev1
+SHARED_PAYLOAD="multi-device-secret-$$"
+printf '%s' "$SHARED_PAYLOAD" > /mnt/e2ee-dev1/shared-secret.txt
+fsync_path /mnt/e2ee-dev1/shared-secret.txt
+sync
+
+REQ_JSON="$(SUPADRIVE_STATE_DIR="$DEV2_STATE" supadrive drive keys request --access read "${DEVICE_ARGS[@]}" --json)"
+printf '%s' "$REQ_JSON" | jq -e '.status == "pending" and .imported == false' >/dev/null || fail "device 2 request mismatch: ${REQ_JSON}"
+DEV2_FP="$(printf '%s' "$REQ_JSON" | jq -r '.deviceFingerprint')"
+SUPADRIVE_STATE_DIR="$DEV1_STATE" supadrive drive keys requests "${OWNER_ARGS[@]}" --json \
+  | jq -e --arg fp "$DEV2_FP" 'any(.devices[]; .deviceFingerprint == $fp and .status == "pending")' >/dev/null \
+  || fail "owner does not see the pending device 2 request"
+SUPADRIVE_STATE_DIR="$DEV1_STATE" supadrive drive keys grant --device "$DEV2_FP" --access read --recovery-file "$RECOVERY_FILE" \
+  "${OWNER_ARGS[@]}" --json | jq -e '.status == "granted"' >/dev/null || fail "drive keys grant mismatch"
+GRANTED_JSON="$(SUPADRIVE_STATE_DIR="$DEV2_STATE" supadrive drive keys request --access read "${DEVICE_ARGS[@]}" --json)"
+printf '%s' "$GRANTED_JSON" | jq -e '.status == "granted" and .imported == true' >/dev/null || fail "device 2 import mismatch: ${GRANTED_JSON}"
+
+SUPADRIVE_STATE_DIR="$DEV2_STATE" start_mount "$MULTI_E2EE_KEY" /mnt/e2ee-dev2 e2ee-dev2
+wait_for_content /mnt/e2ee-dev2/shared-secret.txt "$SHARED_PAYLOAD" 10000 >/dev/null
+
+SUPADRIVE_STATE_DIR="$DEV1_STATE" supadrive drive keys log "${OWNER_ARGS[@]}" --json \
+  | jq -e --arg fp "$DEV2_FP" 'any(.devices[]; .deviceFingerprint == $fp and .status == "granted")' >/dev/null \
+  || fail "drive keys log is missing the device 2 grant"
+ROTATE_SIGNING_JSON="$(SUPADRIVE_STATE_DIR="$DEV1_STATE" supadrive drive keys rotate-signing --recovery-file "$RECOVERY_FILE" "${OWNER_ARGS[@]}" --json)"
+printf '%s' "$ROTATE_SIGNING_JSON" | jq -e '.signingGeneration == 2 and .resignedGrants == 1' >/dev/null \
+  || fail "rotate-signing mismatch: ${ROTATE_SIGNING_JSON}"
+SUPADRIVE_STATE_DIR="$DEV2_STATE" supadrive drive keys request --access read "${DEVICE_ARGS[@]}" --json \
+  | jq -e '.status == "granted" and .imported == true' >/dev/null || fail "device 2 could not verify the re-signed grant"
+SUPADRIVE_STATE_DIR="$DEV1_STATE" supadrive drive keys revoke --device "$DEV2_FP" "${OWNER_ARGS[@]}" --json \
+  | jq -e '.status == "revoked"' >/dev/null || fail "drive keys revoke mismatch"
+echo "verified E2EE owner init, request, grant, keystore auto-load mounts, log, signing rotation, and revoke"
 
 printf '\nALL LINUX FUSE E2E CHECKS PASSED\n'

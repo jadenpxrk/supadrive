@@ -12,52 +12,83 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/signal"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 
 	"supadrive/internal/crypto"
-	"supadrive/internal/linuxfuse"
+	"supadrive/internal/mountctl"
 	"supadrive/internal/posixfs"
 	"supadrive/internal/spaceapi"
+	"supadrive/internal/tui"
 )
 
 type cliDeps struct {
 	httpClient *http.Client
 	getenv     func(string) string
 	unmount    func(string) error
-	mount      func(context.Context, *posixfs.Engine, string, linuxfuse.MountOptions) (*linuxfuse.MountedFS, error)
+	mount      func(context.Context, *posixfs.Engine, string, mountOptions) (mountedFS, error)
+	isTTY      func() bool
 }
 
 func defaultDeps() cliDeps {
 	return cliDeps{
 		httpClient: http.DefaultClient,
 		getenv:     os.Getenv,
-		unmount:    linuxfuse.Unmount,
-		mount:      linuxfuse.Mount,
+		unmount:    platformUnmount,
+		mount:      platformMount,
+		isTTY:      func() bool { return tui.IsTerminal(os.Stdin.Fd()) && tui.IsTerminal(os.Stdout.Fd()) },
 	}
 }
 
 func run(args []string, stdout, stderr io.Writer, deps cliDeps) error {
+	noTUI := deps.getenv("SUPADRIVE_CLI_NO_TUI") == "1"
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--no-tui" {
+			noTUI = true
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	args = filtered
 	if len(args) == 0 {
+		if !noTUI && deps.isTTY != nil && deps.isTTY() {
+			return runTUI(stdout, deps)
+		}
 		return fmt.Errorf("%s", usageText())
 	}
 
 	cmd := args[0]
 	rest := args[1:]
 	switch cmd {
+	case "login":
+		return cmdLogin(rest, stdout, stderr, deps)
 	case "mount":
 		return cmdMount(rest, stdout, stderr, deps)
+	case "mounts":
+		return cmdMounts(rest, stdout, stderr, deps)
 	case "unmount":
 		return cmdUnmount(rest, stdout, stderr, deps)
+	case "trim":
+		return cmdTrim(rest, stdout, stderr, deps)
+	case "prefetch":
+		return cmdPrefetch(rest, stdout, stderr, deps)
 	case "status":
 		return cmdStatus(rest, stdout, stderr, deps)
+	case "files":
+		return cmdFiles(rest, stdout, stderr, deps)
+	case "upload":
+		return cmdUpload(rest, stdout, stderr, deps)
 	case "branch":
 		return cmdBranch(rest, stdout, stderr, deps)
-	case "key":
+	case "key", "keys":
 		return cmdKey(rest, stdout, stderr, deps)
+	case "drive":
+		return cmdDrive(rest, stdout, stderr, deps)
+	case "host":
+		return cmdHost(rest, stdout, stderr, deps)
+	case "remote":
+		return cmdRemote(rest, stdout, stderr, deps)
 	case "keygen":
 		return cmdKeygen(rest, stdout, stderr)
 	case "versions":
@@ -74,22 +105,55 @@ func run(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 
 func usageText() string {
 	return strings.TrimSpace(`
-usage: supadrive <command> [flags] [args]
+usage: supadrive [--no-tui] <command> [flags] [args]
+
+Run supadrive with no command in a terminal to open the interactive UI.
+Pass --no-tui or set SUPADRIVE_CLI_NO_TUI=1 to print this help instead.
+
+Client commands accept --api URL, --key KEY, --team ID, --workspace ID, and --space ID.
+They fall back to SUPADRIVE_API_URL, SUPADRIVE_KEY, and then to the credentials saved by login.
 
 commands:
-  mount [--api URL] [--key KEY] [--branch NAME] [--cache-dir DIR] [--cache-max-mb N] [--e2ee-key BASE64] [--read-only] [--json] <mountpoint>
-  unmount [--json] <mountpoint>
-  status [--api URL] [--key KEY] [--json]
-  branch list [--api URL] [--key KEY] [--json]
-  branch create [--api URL] [--key KEY] [--from BRANCH] [--json] <name>
-  branch land [--api URL] [--key KEY] [--target BRANCH] [--strategy fail|source_wins] [--json] <branch>
-  branch delete [--api URL] [--key KEY] [--json] <branch>
-  key list [--api URL] [--key KEY] [--team ID] [--workspace ID] [--space ID] [--json]
-  key create [--api URL] [--key KEY] [--team ID] [--workspace ID] [--space ID] --name NAME [--access read|write] [--branch NAME] [--expires-in SECONDS] [--json]
-  key revoke [--api URL] [--key KEY] [--team ID] [--workspace ID] [--space ID] [--json] <keyID>
+  login --access-key [--api URL] [--key KEY] [--json]
+  status [--json]
+  mount [--branch NAME] [--cache-dir DIR] [--cache-max-mb N] [--pack-size 1M..64M] [--e2ee-key BASE64]
+        [--read-only] [--wait] [--observe] [--observe-addr ADDR] [--host] [--host-addr ADDR] [--json] <mountpoint>
+  mounts [--json]
+  unmount [--json] <mountpoint-or-space>
+  trim [--json] [mountpoint]
+  prefetch [--blobs] [--json] <mountpoint> [path]
+  files ls [--branch B] [--json] <path>
+  files stat [--branch B] [--json] <path>
+  files get [--branch B] [--range START-END] [-o FILE] <path>
+  files put [--branch B] [--overwrite] [--offset N] [--mkdirs] [--json] <local-file> <remote-path>
+  files mkdir [--branch B] [--parents] [--json] <path>
+  files mv [--branch B] [--overwrite] [--json] <from> <to>
+  files rm [--branch B] [--recursive] [--json] <path>
+  files sync [--branch B] [--json]
+  upload [--into DIR] [--branch B] [--overwrite] [--json] <local-path...>
+  upload --list [--json] | --resume <uploadID> [--json] | --cancel <uploadID> [--json]
+  branch list|create|land|delete [flags]
+  branch conflicts [--target BRANCH] [--json] <branch>
+  key|keys list [--for-workspace] [--json]
+  key|keys create --name NAME [--access read|write|admin] [--for-workspace] [--branch NAME] [--expires-in 2h|30d|3600] [--json]
+  key|keys revoke [--for-workspace] [--json] <keyID>
+  drive regions [--json]
+  drive keys init --recovery-file PATH [--e2ee-key BASE64] [--json]
+  drive keys import [--json] <recovery-file>
+  drive keys owner|requests|log [--json]
+  drive keys request [--access read|write] [--json]
+  drive keys grant --device FINGERPRINT [--access read|write] [--recovery-file PATH] [--json]
+  drive keys revoke --device FINGERPRINT [--json]
+  drive keys rotate-signing --recovery-file PATH [--json]
+  host token create [--name N] [--read-only] [--ttl 12h] [--json] <mountpoint>
+  host token list [--json] <mountpoint>
+  host token revoke [--json] <mountpoint> <tokenID>
+  remote mount --token-file PATH [--cache-dir DIR] [--json] <mountpoint>
+  remote list [--json]
+  remote unmount [--json] <mountpoint>
   keygen [--json]
-  versions [--api URL] [--key KEY] [--branch NAME] [--limit N] [--json] <path>
-  revert [--api URL] [--key KEY] --version N [--branch NAME] [--json] <path>
+  versions [--branch NAME] [--limit N] [--json] <path>
+  revert --version N [--branch NAME] [--json] <path>
 `)
 }
 
@@ -116,11 +180,21 @@ func newClientFlags(name string, stderr io.Writer, deps cliDeps) (*flag.FlagSet,
 }
 
 func newClient(cf *commonFlags, deps cliDeps) (*spaceapi.Client, error) {
+	if strings.TrimSpace(cf.api) == "" || strings.TrimSpace(cf.key) == "" {
+		if saved, err := loadCredentials(deps); err == nil {
+			if strings.TrimSpace(cf.api) == "" {
+				cf.api = saved.API
+			}
+			if strings.TrimSpace(cf.key) == "" {
+				cf.key = saved.Key
+			}
+		}
+	}
 	if strings.TrimSpace(cf.api) == "" {
-		return nil, fmt.Errorf("--api or SUPADRIVE_API_URL is required")
+		return nil, fmt.Errorf("--api or SUPADRIVE_API_URL is required (or run supadrive login --access-key)")
 	}
 	if strings.TrimSpace(cf.key) == "" {
-		return nil, fmt.Errorf("--key or SUPADRIVE_KEY is required")
+		return nil, fmt.Errorf("--key or SUPADRIVE_KEY is required (or run supadrive login --access-key)")
 	}
 	return spaceapi.New(spaceapi.Config{
 		BaseURL:     cf.api,
@@ -130,6 +204,14 @@ func newClient(cf *commonFlags, deps cliDeps) (*spaceapi.Client, error) {
 		FileSpaceID: cf.fileSpaceID,
 		HTTPClient:  deps.httpClient,
 	})
+}
+
+func stateDir(deps cliDeps) (string, error) {
+	return mountctl.StateDir(deps.getenv)
+}
+
+func isAccessKey(key string) bool {
+	return strings.HasPrefix(strings.TrimSpace(key), "sd_k_")
 }
 
 func parseInterspersed(fs *flag.FlagSet, args []string) error {
@@ -167,170 +249,6 @@ func writeJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
-	fs, cf := newClientFlags("mount", stderr, deps)
-	branch := fs.String("branch", "", "branch name")
-	cacheDir := fs.String("cache-dir", "", "local cache directory")
-	cacheMaxMB := fs.Int("cache-max-mb", 512, "maximum clean disk cache size in MiB (0 or less disables eviction)")
-	e2eeKeyRaw := fs.String("e2ee-key", deps.getenv("SUPADRIVE_E2EE_KEY"), "base64 32-byte key for client_e2ee drives")
-	readOnly := fs.Bool("read-only", false, "mount read-only")
-	allowOther := fs.Bool("allow-other", false, "allow other users to access mount")
-	debug := fs.Bool("debug", false, "enable FUSE debug logging")
-	if err := parseInterspersed(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("mount requires exactly one <mountpoint>")
-	}
-	mountpoint := fs.Arg(0)
-
-	client, err := newClient(cf, deps)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-
-	var me *spaceapi.AccessKeyMe
-	if strings.HasPrefix(strings.TrimSpace(cf.key), "sd_k_") {
-		me, err = client.KeyMe(ctx)
-		if err != nil {
-			return err
-		}
-	}
-
-	effectiveBranch := *branch
-	caseSensitive := true
-	teamID, workspaceID, spaceID := cf.teamID, cf.workspaceID, cf.fileSpaceID
-	effectiveRO := *readOnly
-	if me != nil {
-		caseSensitive = me.CaseSensitive
-		if teamID == "" {
-			teamID = me.TeamID
-		}
-		if workspaceID == "" {
-			workspaceID = me.WorkspaceID
-		}
-		if spaceID == "" {
-			spaceID = me.FileSpaceID
-		}
-		if effectiveBranch == "" && me.BranchID != nil {
-			effectiveBranch = *me.BranchID
-		}
-		if me.Access != "write" {
-			effectiveRO = true
-		}
-	}
-
-	effectiveCache := *cacheDir
-	if effectiveCache == "" {
-		effectiveCache = filepath.Join(os.TempDir(), "supadrive-cache")
-	}
-
-	encMode := "none"
-	var encKey []byte
-	var encKeyVersion int
-	keyInfo, err := client.EncryptionKey(ctx)
-	if err != nil {
-		if !isEndpointUnsupported(err) {
-			return err
-		}
-	} else if keyInfo != nil && keyInfo.EncryptionMode != "" {
-		encMode = keyInfo.EncryptionMode
-		switch encMode {
-		case "managed_kms":
-			if keyInfo.DekBase64 != "" {
-				encKey, err = decodeEncryptionKey(keyInfo.DekBase64)
-				if err != nil {
-					return fmt.Errorf("invalid managed_kms key from server: %w", err)
-				}
-				encKeyVersion = keyInfo.DekVersion
-			}
-		case "client_e2ee":
-			if strings.TrimSpace(*e2eeKeyRaw) == "" {
-				return fmt.Errorf("client_e2ee drive requires --e2ee-key or SUPADRIVE_E2EE_KEY")
-			}
-			encKey, err = decodeEncryptionKey(*e2eeKeyRaw)
-			if err != nil {
-				return fmt.Errorf("invalid --e2ee-key / SUPADRIVE_E2EE_KEY: %w", err)
-			}
-		}
-	}
-
-	maxCacheBytes := int64(-1)
-	if *cacheMaxMB > 0 {
-		maxCacheBytes = int64(*cacheMaxMB) * 1024 * 1024
-	}
-	engine, err := posixfs.New(posixfs.Options{
-		Backend:        client,
-		Branch:         effectiveBranch,
-		CacheDir:       effectiveCache,
-		ReadOnly:       effectiveRO,
-		CaseSensitive:  caseSensitive,
-		TeamID:         teamID,
-		WorkspaceID:    workspaceID,
-		FileSpaceID:    spaceID,
-		EncryptionMode:       encMode,
-		EncryptionKey:        encKey,
-		EncryptionKeyVersion: encKeyVersion,
-		MaxCacheBytes:        maxCacheBytes,
-	})
-	if err != nil {
-		return err
-	}
-	defer engine.Close()
-
-	mounted, err := deps.mount(ctx, engine, mountpoint, linuxfuse.MountOptions{
-		ReadOnly:   effectiveRO,
-		AllowOther: *allowOther,
-		Debug:      *debug,
-	})
-	if err != nil {
-		return err
-	}
-
-	if cf.jsonOut {
-		_ = writeJSON(stdout, map[string]any{
-			"mounted":        true,
-			"mountpoint":     mountpoint,
-			"branch":         effectiveBranch,
-			"readOnly":       effectiveRO,
-			"cacheDir":       effectiveCache,
-			"encryptionMode": encMode,
-		})
-	} else {
-		_, _ = fmt.Fprintf(stdout, "mounted %s (branch=%s read-only=%t encryption=%s)\n", mountpoint, effectiveBranch, effectiveRO, encMode)
-	}
-
-	go func() {
-		<-ctx.Done()
-		_ = mounted.Unmount()
-	}()
-	mounted.Wait()
-	return nil
-}
-
-func cmdUnmount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
-	fs := flag.NewFlagSet("unmount", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	jsonOut := fs.Bool("json", false, "output JSON")
-	if err := parseInterspersed(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("unmount requires exactly one <mountpoint>")
-	}
-	mountpoint := fs.Arg(0)
-	if err := deps.unmount(mountpoint); err != nil {
-		return err
-	}
-	if *jsonOut {
-		return writeJSON(stdout, map[string]any{"unmounted": true, "mountpoint": mountpoint})
-	}
-	_, _ = fmt.Fprintf(stdout, "unmounted %s\n", mountpoint)
-	return nil
-}
-
 func cmdStatus(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	fs, cf := newClientFlags("status", stderr, deps)
 	if err := parseInterspersed(fs, args); err != nil {
@@ -347,263 +265,11 @@ func cmdStatus(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	if cf.jsonOut {
 		return writeJSON(stdout, me)
 	}
-	branch := "*"
-	if me.BranchID != nil && *me.BranchID != "" {
-		branch = *me.BranchID
-	}
+	branch := optionalString(me.BranchID, "*")
 	_, _ = fmt.Fprintf(stdout, "key: %s (%s)\n", me.Name, me.ID)
 	_, _ = fmt.Fprintf(stdout, "scope: team=%s workspace=%s space=%s branch=%s access=%s\n", me.TeamID, me.WorkspaceID, me.FileSpaceID, branch, me.Access)
 	_, _ = fmt.Fprintf(stdout, "caseSensitive: %t\n", me.CaseSensitive)
 	return nil
-}
-
-func cmdBranch(args []string, stdout, stderr io.Writer, deps cliDeps) error {
-	if len(args) == 0 {
-		return fmt.Errorf("branch requires subcommand: list, create, land, delete")
-	}
-	sub := args[0]
-	rest := args[1:]
-	switch sub {
-	case "list":
-		fs, cf := newClientFlags("branch list", stderr, deps)
-		if err := parseInterspersed(fs, rest); err != nil {
-			return err
-		}
-		client, err := newClient(cf, deps)
-		if err != nil {
-			return err
-		}
-		resp, err := client.ListBranches(context.Background())
-		if err != nil {
-			return err
-		}
-		if cf.jsonOut {
-			return writeJSON(stdout, resp)
-		}
-		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-		_, _ = fmt.Fprintln(tw, "ID\tPARENT\tBASE\tHEAD\tCREATED")
-		for _, b := range resp.Branches {
-			parent := "-"
-			if b.ParentBranchID != nil && *b.ParentBranchID != "" {
-				parent = *b.ParentBranchID
-			}
-			_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", b.ID, parent, b.BaseRevision, b.HeadRevision, b.CreatedAt)
-		}
-		return tw.Flush()
-
-	case "create":
-		fs, cf := newClientFlags("branch create", stderr, deps)
-		from := fs.String("from", "", "source branch")
-		if err := parseInterspersed(fs, rest); err != nil {
-			return err
-		}
-		if fs.NArg() != 1 {
-			return fmt.Errorf("branch create requires <name>")
-		}
-		client, err := newClient(cf, deps)
-		if err != nil {
-			return err
-		}
-		branch, err := client.CreateBranch(context.Background(), spaceapi.CreateBranchRequest{
-			Name:       fs.Arg(0),
-			FromBranch: *from,
-		})
-		if err != nil {
-			return err
-		}
-		if cf.jsonOut {
-			return writeJSON(stdout, branch)
-		}
-		_, _ = fmt.Fprintf(stdout, "created branch %s (base=%d head=%d)\n", branch.ID, branch.BaseRevision, branch.HeadRevision)
-		return nil
-
-	case "land":
-		fs, cf := newClientFlags("branch land", stderr, deps)
-		target := fs.String("target", "", "target branch")
-		strategy := fs.String("strategy", "fail", "conflict strategy: fail or source_wins")
-		if err := parseInterspersed(fs, rest); err != nil {
-			return err
-		}
-		if fs.NArg() != 1 {
-			return fmt.Errorf("branch land requires <branch>")
-		}
-		client, err := newClient(cf, deps)
-		if err != nil {
-			return err
-		}
-		res, err := client.LandBranch(context.Background(), fs.Arg(0), spaceapi.LandBranchRequest{
-			TargetBranch: *target,
-			Strategy:     *strategy,
-		})
-		if err != nil {
-			return err
-		}
-		if cf.jsonOut {
-			return writeJSON(stdout, res)
-		}
-		_, _ = fmt.Fprintf(stdout, "landed %s into %s (revision=%d applied=%d)\n", res.SourceBranchID, res.TargetBranchID, res.Revision, res.AppliedCount)
-		return nil
-
-	case "delete":
-		fs, cf := newClientFlags("branch delete", stderr, deps)
-		if err := parseInterspersed(fs, rest); err != nil {
-			return err
-		}
-		if fs.NArg() != 1 {
-			return fmt.Errorf("branch delete requires <branch>")
-		}
-		client, err := newClient(cf, deps)
-		if err != nil {
-			return err
-		}
-		res, err := client.DeleteBranch(context.Background(), fs.Arg(0))
-		if err != nil {
-			return err
-		}
-		if cf.jsonOut {
-			return writeJSON(stdout, res)
-		}
-		_, _ = fmt.Fprintf(stdout, "deleted branch %s\n", res.ID)
-		return nil
-
-	default:
-		return fmt.Errorf("unknown branch subcommand %q", sub)
-	}
-}
-
-func resolveSpaceIDs(ctx context.Context, cf *commonFlags, client *spaceapi.Client) (string, string, string, error) {
-	teamID, workspaceID, spaceID := cf.teamID, cf.workspaceID, cf.fileSpaceID
-	if (teamID == "" || workspaceID == "" || spaceID == "") && strings.HasPrefix(strings.TrimSpace(cf.key), "sd_k_") {
-		me, err := client.KeyMe(ctx)
-		if err != nil {
-			return "", "", "", err
-		}
-		if teamID == "" {
-			teamID = me.TeamID
-		}
-		if workspaceID == "" {
-			workspaceID = me.WorkspaceID
-		}
-		if spaceID == "" {
-			spaceID = me.FileSpaceID
-		}
-	}
-	if teamID == "" || workspaceID == "" || spaceID == "" {
-		return "", "", "", fmt.Errorf("--team, --workspace, and --space are required")
-	}
-	return teamID, workspaceID, spaceID, nil
-}
-
-func cmdKey(args []string, stdout, stderr io.Writer, deps cliDeps) error {
-	if len(args) == 0 {
-		return fmt.Errorf("key requires subcommand: list, create, revoke")
-	}
-	sub := args[0]
-	rest := args[1:]
-	switch sub {
-	case "list":
-		fs, cf := newClientFlags("key list", stderr, deps)
-		if err := parseInterspersed(fs, rest); err != nil {
-			return err
-		}
-		client, err := newClient(cf, deps)
-		if err != nil {
-			return err
-		}
-		teamID, workspaceID, spaceID, err := resolveSpaceIDs(context.Background(), cf, client)
-		if err != nil {
-			return err
-		}
-		resp, err := client.ListKeys(context.Background(), teamID, workspaceID, spaceID)
-		if err != nil {
-			return err
-		}
-		if cf.jsonOut {
-			return writeJSON(stdout, resp)
-		}
-		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-		_, _ = fmt.Fprintln(tw, "ID\tNAME\tACCESS\tBRANCH\tPREFIX\tREVOKED")
-		for _, k := range resp.Keys {
-			branch := "*"
-			if k.BranchID != nil && *k.BranchID != "" {
-				branch = *k.BranchID
-			}
-			revoked := "-"
-			if k.RevokedAt != nil && *k.RevokedAt != "" {
-				revoked = *k.RevokedAt
-			}
-			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Name, k.Access, branch, k.KeyPrefix, revoked)
-		}
-		return tw.Flush()
-
-	case "create":
-		fs, cf := newClientFlags("key create", stderr, deps)
-		name := fs.String("name", "", "access key name")
-		access := fs.String("access", "write", "access level: read or write")
-		branch := fs.String("branch", "", "optional branch restriction")
-		expiresIn := fs.Int("expires-in", 0, "optional expiry in seconds")
-		if err := parseInterspersed(fs, rest); err != nil {
-			return err
-		}
-		if strings.TrimSpace(*name) == "" {
-			return fmt.Errorf("--name is required")
-		}
-		client, err := newClient(cf, deps)
-		if err != nil {
-			return err
-		}
-		teamID, workspaceID, spaceID, err := resolveSpaceIDs(context.Background(), cf, client)
-		if err != nil {
-			return err
-		}
-		req := spaceapi.CreateKeyRequest{
-			Name:     *name,
-			Access:   *access,
-			BranchID: *branch,
-		}
-		if *expiresIn > 0 {
-			v := *expiresIn
-			req.ExpiresInSeconds = &v
-		}
-		created, err := client.CreateKey(context.Background(), teamID, workspaceID, spaceID, req)
-		if err != nil {
-			return err
-		}
-		if cf.jsonOut {
-			return writeJSON(stdout, created)
-		}
-		_, _ = fmt.Fprintf(stdout, "created key %s (%s)\nsecret: %s\n", created.ID, created.Name, created.Secret)
-		return nil
-
-	case "revoke":
-		fs, cf := newClientFlags("key revoke", stderr, deps)
-		if err := parseInterspersed(fs, rest); err != nil {
-			return err
-		}
-		if fs.NArg() != 1 {
-			return fmt.Errorf("key revoke requires <keyID>")
-		}
-		client, err := newClient(cf, deps)
-		if err != nil {
-			return err
-		}
-		teamID, workspaceID, spaceID, err := resolveSpaceIDs(context.Background(), cf, client)
-		if err != nil {
-			return err
-		}
-		res, err := client.RevokeKey(context.Background(), teamID, workspaceID, spaceID, fs.Arg(0))
-		if err != nil {
-			return err
-		}
-		if cf.jsonOut {
-			return writeJSON(stdout, res)
-		}
-		_, _ = fmt.Fprintf(stdout, "revoked key %s\n", res.ID)
-		return nil
-
-	default:
-		return fmt.Errorf("unknown key subcommand %q", sub)
-	}
 }
 
 func cmdKeygen(args []string, stdout, stderr io.Writer) error {

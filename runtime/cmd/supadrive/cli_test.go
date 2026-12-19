@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"supadrive/internal/crypto"
-	"supadrive/internal/linuxfuse"
 	"supadrive/internal/posixfs"
 	"supadrive/internal/spaceapi"
 )
@@ -33,18 +32,32 @@ func mockJSONResp(status int, body any) *http.Response {
 	}
 }
 
-func testDeps(rt roundTripFunc, env map[string]string) cliDeps {
+func testDeps(t *testing.T, rt roundTripFunc, env map[string]string) cliDeps {
+	t.Helper()
+	state := env["SUPADRIVE_STATE_DIR"]
+	if state == "" {
+		state = t.TempDir()
+	}
 	return cliDeps{
 		httpClient: &http.Client{Transport: rt},
 		getenv: func(k string) string {
+			if k == "SUPADRIVE_STATE_DIR" {
+				return state
+			}
 			return env[k]
 		},
 		unmount: func(string) error { return nil },
-		mount: func(context.Context, *posixfs.Engine, string, linuxfuse.MountOptions) (*linuxfuse.MountedFS, error) {
-			return &linuxfuse.MountedFS{}, nil
+		mount: func(context.Context, *posixfs.Engine, string, mountOptions) (mountedFS, error) {
+			return idleMount{}, nil
 		},
 	}
 }
+
+type idleMount struct{}
+
+func (idleMount) Wait() {}
+
+func (idleMount) Unmount() error { return nil }
 
 func TestCLISubcommands(t *testing.T) {
 	branch := "dev"
@@ -113,7 +126,7 @@ func TestCLISubcommands(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			if err := run(tc.args, &out, &errBuf, testDeps(rt, env)); err != nil {
+			if err := run(tc.args, &out, &errBuf, testDeps(t, rt, env)); err != nil {
 				t.Fatalf("run(%v) failed: %v (stderr=%s)", tc.args, err, errBuf.String())
 			}
 			if !strings.Contains(out.String(), tc.contains) {
@@ -123,24 +136,24 @@ func TestCLISubcommands(t *testing.T) {
 	}
 
 	var out, errBuf bytes.Buffer
-	if err := run([]string{"mount", "/mnt/space", "--read-only", "--json"}, &out, &errBuf, testDeps(rt, env)); err != nil {
+	if err := run([]string{"mount", "/mnt/space", "--read-only", "--json"}, &out, &errBuf, testDeps(t, rt, env)); err != nil {
 		t.Fatalf("mount failed: %v", err)
 	}
 	if !strings.Contains(out.String(), `"readOnly": true`) {
 		t.Fatalf("mount output unexpected: %s", out.String())
 	}
 
-	if err := run([]string{"status"}, &out, &errBuf, testDeps(rt, map[string]string{})); err == nil {
+	if err := run([]string{"status"}, &out, &errBuf, testDeps(t, rt, map[string]string{})); err == nil {
 		t.Fatalf("expected error when API URL and key are missing")
 	}
-	if err := run([]string{"revert", "/a.txt"}, &out, &errBuf, testDeps(rt, env)); err == nil {
+	if err := run([]string{"revert", "/a.txt"}, &out, &errBuf, testDeps(t, rt, env)); err == nil {
 		t.Fatalf("expected error when --version is missing")
 	}
 }
 
 func TestCLIKeygenAndMountEncryption(t *testing.T) {
 	var out, errBuf bytes.Buffer
-	if err := run([]string{"keygen"}, &out, &errBuf, testDeps(nil, map[string]string{})); err != nil {
+	if err := run([]string{"keygen"}, &out, &errBuf, testDeps(t, nil, map[string]string{})); err != nil {
 		t.Fatalf("keygen failed: %v", err)
 	}
 	rawKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(out.String()))
@@ -149,7 +162,7 @@ func TestCLIKeygenAndMountEncryption(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := run([]string{"keygen", "--json"}, &out, &errBuf, testDeps(nil, map[string]string{})); err != nil {
+	if err := run([]string{"keygen", "--json"}, &out, &errBuf, testDeps(t, nil, map[string]string{})); err != nil {
 		t.Fatalf("keygen --json failed: %v", err)
 	}
 	var keyObj struct {
@@ -187,7 +200,7 @@ func TestCLIKeygenAndMountEncryption(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := run([]string{"mount", "/mnt/e2ee", "--json"}, &out, &errBuf, testDeps(makeRT(spaceapi.EncryptionKeyInfo{
+	if err := run([]string{"mount", "/mnt/e2ee", "--json"}, &out, &errBuf, testDeps(t, makeRT(spaceapi.EncryptionKeyInfo{
 		EncryptionMode: "client_e2ee",
 		DekVersion:     1,
 	}), env)); err == nil || !strings.Contains(err.Error(), "e2ee-key") {
@@ -195,7 +208,7 @@ func TestCLIKeygenAndMountEncryption(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := run([]string{"mount", "/mnt/e2ee", "--e2ee-key", e2eeKey, "--json"}, &out, &errBuf, testDeps(makeRT(spaceapi.EncryptionKeyInfo{
+	if err := run([]string{"mount", "/mnt/e2ee", "--e2ee-key", e2eeKey, "--json"}, &out, &errBuf, testDeps(t, makeRT(spaceapi.EncryptionKeyInfo{
 		EncryptionMode: "client_e2ee",
 		DekVersion:     1,
 	}), env)); err != nil {
@@ -206,7 +219,7 @@ func TestCLIKeygenAndMountEncryption(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := run([]string{"mount", "/mnt/kms", "--json"}, &out, &errBuf, testDeps(makeRT(spaceapi.EncryptionKeyInfo{
+	if err := run([]string{"mount", "/mnt/kms", "--json"}, &out, &errBuf, testDeps(t, makeRT(spaceapi.EncryptionKeyInfo{
 		EncryptionMode: "managed_kms",
 		DekVersion:     1,
 		DekBase64:      e2eeKey,

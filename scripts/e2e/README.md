@@ -41,3 +41,9 @@ export AWS_KMS_KEY_ARN="arn:aws:kms:us-east-1:123456789012:key/..."
 6. Live Linux FUSE benchmarks via `supadrive-bench` and `compile-bench.sh`.
 7. Managed KMS encryption: raw S3 objects start with `SDE1` with no plaintext leakage, and cross-mount reads match SHA-256.
 8. Client E2EE: server tree hides plaintext names, `/v1/files/content` returns `403`, and cross-mount reads decrypt with the local key.
+9. Hosted MCP at `/mcp`: `initialize`, `tools/list`, `write_file` with `offset`, `read_file` with `range`, `stat_many`, `fork_branch`, `branch_conflicts`, and `land_branch`.
+10. Mountless `files` commands, `drive regions`, presigned uploads above 256 KiB, `overwrite=false` returning `409`, `Range` returning `206` and `416`, and `upload --list` and `--resume`.
+11. Hard links across two mounts: shared inode, `nlink` counts, write-through, and survival after unlinking one name.
+12. A workspace admin key and its child key, cascade revoke that disconnects a live `--pack-size 8M --observe` mount, plus `mounts`, `trim`, and `prefetch --blobs`.
+13. Hosted sharing with `--host`, read-write and read-only host tokens, `remote mount`, `remote list`, `remote unmount`, a `403` for read-only writes, and token revoke.
+14. Multi-device E2EE keys: `drive keys init`, `owner`, `request`, `requests`, `grant`, `log`, `rotate-signing`, and `revoke`, with mounts that load the drive key from the local keystore.
