@@ -379,8 +379,11 @@ func TestCLIHostTokensAndRemote(t *testing.T) {
 	}
 	defer rctl.Close()
 	out = mustRun(t, deps, "remote", "list", "--json")
-	if !strings.Contains(out, remoteMP) || strings.Contains(out, mp+`"`) {
-		t.Fatalf("remote list: %s", out)
+	var listed struct {
+		Mounts []mountctl.MountInfo `json:"mounts"`
+	}
+	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Mounts) != 1 || listed.Mounts[0].Mountpoint != remoteMP {
+		t.Fatalf("remote list: %s err=%v", out, err)
 	}
 	if out := mustRun(t, deps, "remote", "unmount", "--json", remoteMP); !strings.Contains(out, `"unmounted"`) {
 		t.Fatalf("remote unmount: %s", out)
