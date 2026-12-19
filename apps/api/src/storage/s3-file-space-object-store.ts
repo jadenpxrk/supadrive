@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
-import type { DeleteObjectInput, FileSpaceObjectStore, PutControlManifestInput, VerifyUploadedObjectInput } from "./file-space-object-store.js";
-import { objectStoreClient } from "./object-store-client.js";
+import type { DeleteObjectInput, FileSpaceObjectStore, ObjectIdentity, PutControlManifestInput, PutObjectInput, VerifyUploadedObjectInput } from "./file-space-object-store.js";
+import { objectStoreClient, type ObjectStoreCredentials } from "./object-store-client.js";
 
 type ObjectStoreSendClient = Pick<S3Client, "send">;
-type ObjectStoreClientInput = { region: string; endpointURL?: string };
+type ObjectStoreClientInput = { region: string; endpointURL?: string; credentials?: ObjectStoreCredentials };
 
 export class S3FileSpaceObjectStore implements FileSpaceObjectStore {
   async getObject(input: DeleteObjectInput): Promise<Uint8Array | null> {
@@ -15,6 +16,20 @@ export class S3FileSpaceObjectStore implements FileSpaceObjectStore {
       if (isNotFound(error)) return null;
       throw error;
     }
+  }
+
+  async putObject(input: PutObjectInput): Promise<ObjectIdentity> {
+    const response = await this.clientFactory(input).send(new PutObjectCommand({
+      Bucket: input.bucket,
+      Key: input.objectKey,
+      Body: input.body,
+      ...(input.contentType ? { ContentType: input.contentType } : {}),
+    }));
+    const versionID = response.VersionId && response.VersionId !== "null" ? response.VersionId : undefined;
+    return {
+      etag: response.ETag ?? `"${createHash("md5").update(input.body).digest("hex")}"`,
+      ...(versionID ? { versionID } : {}),
+    };
   }
 
   async getThumbnail(input: DeleteObjectInput): Promise<Uint8Array | null> {
@@ -33,11 +48,14 @@ export class S3FileSpaceObjectStore implements FileSpaceObjectStore {
     clientFactory?: (input: ObjectStoreClientInput) => ObjectStoreSendClient;
     accessKeyId?: string;
     secretAccessKey?: string;
+    sessionToken?: string;
   } = {}) {
     this.clientFactory = options.clientFactory ?? ((input) => objectStoreClient({
-      ...input,
-      accessKeyId: options.accessKeyId,
-      secretAccessKey: options.secretAccessKey,
+      region: input.region,
+      endpointURL: input.endpointURL,
+      accessKeyId: input.credentials?.accessKeyId ?? options.accessKeyId,
+      secretAccessKey: input.credentials?.secretAccessKey ?? options.secretAccessKey,
+      sessionToken: input.credentials ? input.credentials.sessionToken : options.sessionToken,
     }));
   }
 

@@ -10,10 +10,13 @@ import type {
 import {
   buildAppConfig,
   joinPrefix,
+  type ResolvedAccessKey,
   type SessionRecord,
   type StorageDefaults,
+  type StorageGrantContext,
   type StoreState,
 } from "./account-store.js";
+import { hashAccessKeySecret, isAccessKeyToken } from "../services/access-key.js";
 import {
   canConnectToFileSpace,
   effectiveItemAccess,
@@ -23,11 +26,22 @@ import {
 import { planLimits } from "./workspace-plan.js";
 import { accessSatisfies, inviteStatus } from "./workspace-membership.js";
 import type { FileSpaceItem } from "../contracts/files.js";
+import type { BranchSummary, FileVersionEntry } from "../contracts/branches.js";
+import {
+  branchAncestorChain,
+  collectItemObjectKeys,
+  isItemNeededByActiveChildBranches,
+  resolveEffectiveItems,
+  type BlobRecord,
+  type BranchTombstone,
+} from "./branch-logic.js";
 import type { FileSpaceItemMutationHost } from "./file-space-item-mutations.js";
 import type { FileSpaceGarbageCandidate } from "./file-space-store.js";
 import {
+  DEFAULT_BRANCH_ID,
   FileSpaceConflictError,
   isWholeFileCreateUpload,
+  itemNameKey,
   pendingUploadObjectKeys,
   type CommittedItemMutation,
   type FileSpaceIdempotencyRecord,
@@ -44,6 +58,7 @@ export class MemoryAccountStoreCore {
   protected readonly fileSpaceBootstrapped = new Set<string>();
   protected readonly fileSpacePublishedRevisions = new Map<string, number>();
   protected readonly fileSpaceItems = new Map<string, FileSpaceItem>();
+  protected readonly itemNameKeys = new Map<string, string>();
   protected readonly fileSpaceIdempotency = new Map<string, FileSpaceIdempotencyRecord>();
   protected readonly fileSpaceUploads = new Map<string, PendingFileUpload>();
   protected readonly fileSpaceChangeRecords = new Map<string, import("../contracts/files.js").FileSpaceChange[]>();
@@ -53,6 +68,10 @@ export class MemoryAccountStoreCore {
   protected readonly priorityRequests = new Map<string, Map<string, import("zod").infer<typeof import("../contracts/files.js").priorityRequestSchema>>>();
   protected readonly pushTokensBySpaceDevice = new Map<string, { deviceID: string; token: string; environment: "sandbox" | "production" }>();
   protected readonly itemLinks = new Map<string, { id: string; fileSpaceID: string; itemID: string; createdByUserID: string; expiresAt: string; createdAt: string }>();
+  protected readonly blobs = new Map<string, BlobRecord>();
+  protected readonly branches = new Map<string, BranchSummary & { fileSpaceID: string; deletedAt?: string }>();
+  protected readonly branchTombstones = new Map<string, BranchTombstone>();
+  protected readonly fileVersions: FileVersionEntry[] = [];
   protected readonly state: StoreState = {
     users: new Map(),
     usersByEmail: new Map(),
@@ -65,8 +84,63 @@ export class MemoryAccountStoreCore {
     folderGrants: [],
     workspaces: new Map(),
     fileSpaces: new Map(),
+    fileSpaceWrappedDeks: new Map(),
     storageByTeam: new Map(),
+    storageAuthByTeam: new Map(),
+    accessKeys: new Map(),
   };
+
+  async resolveAccessKey(input: {
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<ResolvedAccessKey> {
+    const keyHash = hashAccessKeySecret(input.token);
+    const key = [...this.state.accessKeys.values()].find((candidate) => candidate.keyHash === keyHash);
+    if (!key || key.revokedAt || (key.expiresAt && Date.parse(key.expiresAt) <= input.now.getTime())) {
+      throw new Error("session expired");
+    }
+    const team = this.state.teams.get(key.teamID);
+    const workspace = this.state.workspaces.get(key.workspaceID);
+    const fileSpace = this.state.fileSpaces.get(key.fileSpaceID);
+    if (!team || !workspace || !fileSpace || workspace.teamID !== team.id || fileSpace.workspaceID !== workspace.id) {
+      throw new Error("session expired");
+    }
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    key.lastUsedAt = input.now.toISOString();
+    const user = this.state.users.get(key.createdBy);
+    const storage = this.state.storageByTeam.get(team.id) ?? input.storage;
+    const appConfig = buildAppConfig({
+      user: user ?? { id: key.createdBy, email: "key@local.supadrive", createdAt: key.createdAt },
+      team,
+      workspace,
+      fileSpace,
+      deviceID: `key:${key.id}`,
+      storage,
+    });
+    return {
+      id: key.id,
+      teamID: key.teamID,
+      workspaceID: key.workspaceID,
+      fileSpaceID: key.fileSpaceID,
+      branchID: key.branchID,
+      name: key.name,
+      access: key.access,
+      createdBy: key.createdBy,
+      expiresAt: key.expiresAt,
+      caseSensitive: Boolean(fileSpace.caseSensitive),
+      storage: {
+        bucket: appConfig.bucket!,
+        region: appConfig.region!,
+        ...(appConfig.endpointURL ? { endpointURL: appConfig.endpointURL } : {}),
+        objectPrefix: appConfig.objectPrefix!,
+        controlKey: appConfig.controlKey!,
+        priorityKey: appConfig.priorityKey!,
+      },
+    };
+  }
 
   async storageGrantContext(input: {
     teamID: string;
@@ -76,7 +150,46 @@ export class MemoryAccountStoreCore {
     now: Date;
     storage: StorageDefaults;
     minAccess?: "read" | "write";
-  }) {
+    branchID?: string;
+  }): Promise<StorageGrantContext> {
+    if (isAccessKeyToken(input.token)) {
+      const key = await this.resolveAccessKey(input);
+      if (key.teamID !== input.teamID || key.workspaceID !== input.workspaceID || key.fileSpaceID !== input.fileSpaceID) {
+        throw new Error("forbidden");
+      }
+      if (input.branchID !== undefined && key.branchID !== null && input.branchID !== key.branchID) {
+        throw new Error("forbidden");
+      }
+      const minAccess = input.minAccess ?? "write";
+      if (!accessSatisfies(key.access, minAccess)) {
+        throw new Error("forbidden");
+      }
+      const user = this.state.users.get(key.createdBy);
+      const team = this.state.teams.get(key.teamID)!;
+      const workspace = this.state.workspaces.get(key.workspaceID)!;
+      const fileSpace = this.state.fileSpaces.get(key.fileSpaceID)!;
+      const resolvedUser = user ?? { id: key.createdBy, email: "key@local.supadrive", createdAt: new Date().toISOString() };
+      return {
+        user: resolvedUser,
+        team,
+        workspace,
+        fileSpace,
+        appConfig: buildAppConfig({
+          user: resolvedUser,
+          team,
+          workspace,
+          fileSpace,
+          deviceID: `key:${key.id}`,
+          storage: this.state.storageByTeam.get(team.id) ?? input.storage,
+        }),
+        storageAuth: this.state.storageAuthByTeam.get(team.id) ?? { isCustom: false },
+        fullSpaceAccess: true,
+        principalKind: "access_key",
+        accessKeyID: key.id,
+        accessKeyAccess: key.access,
+        ...(key.branchID ? { accessKeyBranchID: key.branchID } : {}),
+      };
+    }
     const session = this.state.sessions.get(input.token);
     if (!session || Date.parse(session.expiresAt) <= input.now.getTime()) {
       throw new Error("session expired");
@@ -113,7 +226,9 @@ export class MemoryAccountStoreCore {
         deviceID: session.deviceID,
         storage: this.state.storageByTeam.get(team.id) ?? input.storage,
       }),
+      storageAuth: this.state.storageAuthByTeam.get(team.id) ?? { isCustom: false },
       fullSpaceAccess: role === "owner" || accessSatisfies(spaceGrant?.access ?? "none", "read"),
+      principalKind: "session",
     };
   }
 
@@ -205,6 +320,28 @@ export class MemoryAccountStoreCore {
 
   protected requireItemWrite(userID: string, fileSpaceID: string, startItemID: string | null): void {
     if (!accessSatisfies(this.effectiveAccessFor(userID, fileSpaceID, startItemID), "write")) {
+      throw new Error("forbidden");
+    }
+  }
+
+  protected requireWriteForContext(context: StorageGrantContext, fileSpaceID: string, startItemID: string | null): void {
+    if (context.principalKind === "access_key") {
+      if (!accessSatisfies(context.accessKeyAccess ?? "read", "write")) {
+        throw new Error("forbidden");
+      }
+      if (context.accessKeyBranchID && startItemID) {
+        const item = this.fileSpaceItems.get(startItemID);
+        if (item && (item.branchID ?? DEFAULT_BRANCH_ID) !== context.accessKeyBranchID) {
+          throw new Error("forbidden");
+        }
+      }
+      return;
+    }
+    this.requireItemWrite(context.user.id, fileSpaceID, startItemID);
+  }
+
+  protected requireBranchForContext(context: StorageGrantContext, branchID: string | undefined): void {
+    if (context.principalKind === "access_key" && context.accessKeyBranchID && branchID !== undefined && branchID !== context.accessKeyBranchID) {
       throw new Error("forbidden");
     }
   }
@@ -315,14 +452,23 @@ export class MemoryAccountStoreCore {
     }
   }
 
-  protected requireUniqueSiblingName(fileSpaceID: string, parentItemID: string | null, name: string, excludingItemID?: string): void {
-    const normalizedName = name.trim().toLocaleLowerCase();
+  protected requireUniqueSiblingName(
+    fileSpaceID: string,
+    parentItemID: string | null,
+    name: string,
+    excludingItemID?: string,
+    branchID: string = DEFAULT_BRANCH_ID,
+    nameKey?: string,
+  ): void {
+    const caseSensitive = Boolean(this.state.fileSpaces.get(fileSpaceID)?.caseSensitive);
+    const targetKey = nameKey ?? itemNameKey(name, caseSensitive);
     const duplicate = [...this.fileSpaceItems.values()].some((item) =>
       item.fileSpaceID === fileSpaceID
+      && (item.branchID ?? DEFAULT_BRANCH_ID) === branchID
       && item.parentItemID === parentItemID
       && item.id !== excludingItemID
       && !item.deletedAt
-      && item.name.trim().toLocaleLowerCase() === normalizedName,
+      && (this.itemNameKeys.get(item.id) ?? itemNameKey(item.name, caseSensitive)) === targetKey,
     );
     if (duplicate) {
       throw new Error("resource already exists");
@@ -433,6 +579,261 @@ export class MemoryAccountStoreCore {
     if (committed + pending + held + reservationBytes > team.quotaBytes) throw new Error("team storage quota exceeded");
   }
 
+  protected ensureMainBranch(fileSpaceID: string, createdBy: string | null = null, createdAt?: string): void {
+    const key = `${fileSpaceID}\0${DEFAULT_BRANCH_ID}`;
+    if (this.branches.has(key)) return;
+    this.branches.set(key, {
+      fileSpaceID,
+      id: DEFAULT_BRANCH_ID,
+      parentBranchID: null,
+      baseRevision: 0,
+      headRevision: this.fileSpaceRevisions.get(fileSpaceID) ?? 0,
+      createdBy,
+      createdAt: createdAt ?? new Date().toISOString(),
+    });
+  }
+
+  protected activeBranchesForSpace(fileSpaceID: string): Map<string, BranchSummary> {
+    const fileSpace = this.state.fileSpaces.get(fileSpaceID);
+    this.ensureMainBranch(fileSpaceID, fileSpace?.createdBy ?? null, fileSpace?.createdAt);
+    const map = new Map<string, BranchSummary>();
+    for (const branch of this.branches.values()) {
+      if (branch.fileSpaceID === fileSpaceID && !branch.deletedAt) {
+        map.set(branch.id, {
+          id: branch.id,
+          parentBranchID: branch.parentBranchID,
+          baseRevision: branch.baseRevision,
+          headRevision: branch.headRevision,
+          createdBy: branch.createdBy,
+          createdAt: branch.createdAt,
+        });
+      }
+    }
+    return map;
+  }
+
+  protected registerVersionInMemory(item: FileSpaceItem, revision: number, now: Date): FileVersionEntry {
+    const createdAt = item.modifiedAt || now.toISOString();
+    const version: FileVersionEntry = {
+      id: prefixedID("ver"),
+      fileSpaceID: item.fileSpaceID,
+      branchID: item.branchID ?? DEFAULT_BRANCH_ID,
+      itemID: item.id,
+      version: item.version,
+      revision,
+      name: item.name,
+      parentItemID: item.parentItemID,
+      kind: item.kind,
+      ...(item.sizeBytes === undefined ? {} : { sizeBytes: item.sizeBytes }),
+      ...(item.contentType === undefined ? {} : { contentType: item.contentType }),
+      ...(item.mode === undefined ? {} : { mode: item.mode }),
+      ...(item.linkTarget === undefined ? {} : { linkTarget: item.linkTarget }),
+      ...(item.objectKey === undefined ? {} : { objectKey: item.objectKey }),
+      ...(item.objectETag === undefined ? {} : { objectETag: item.objectETag }),
+      ...(item.objectVersionID === undefined ? {} : { objectVersionID: item.objectVersionID }),
+      ...(item.contentSha256 === undefined ? {} : { contentSha256: item.contentSha256 }),
+      ...(item.encrypted === undefined ? {} : { encrypted: item.encrypted }),
+      ...(item.encryptionIV === undefined ? {} : { encryptionIV: item.encryptionIV }),
+      ...(item.slabOffset === undefined ? {} : { slabOffset: item.slabOffset }),
+      ...(item.slabLength === undefined ? {} : { slabLength: item.slabLength }),
+      ...(item.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: item.chunkSizeBytes }),
+      ...(item.chunks === undefined ? {} : { chunks: item.chunks }),
+      createdAt,
+    };
+    this.fileVersions.push(version);
+    for (const { key, sizeBytes } of collectItemObjectKeys(item)) {
+      const blobKey = `${item.fileSpaceID}\0${key}`;
+      const existing = this.blobs.get(blobKey);
+      const blobSha = item.objectKey === key && item.slabOffset === undefined ? (item.contentSha256 ?? null) : null;
+      if (existing) {
+        existing.refCount += 1;
+        if (!existing.contentSha256 && blobSha) {
+          existing.contentSha256 = blobSha;
+        }
+      } else {
+        this.blobs.set(blobKey, {
+          fileSpaceID: item.fileSpaceID,
+          objectKey: key,
+          contentSha256: blobSha,
+          sizeBytes,
+          refCount: 1,
+          createdAt: now.toISOString(),
+        });
+      }
+    }
+    return version;
+  }
+
+  protected setBranchHeadInMemory(fileSpaceID: string, branchID: string, revision: number): void {
+    this.ensureMainBranch(fileSpaceID);
+    const branch = this.branches.get(`${fileSpaceID}\0${branchID}`);
+    if (branch && !branch.deletedAt && revision > branch.headRevision) {
+      branch.headRevision = revision;
+    }
+  }
+
+  protected insertTombstoneInMemory(fileSpaceID: string, branchID: string, itemID: string, deletedAt: string, revision: number): void {
+    this.branchTombstones.set(`${fileSpaceID}\0${branchID}\0${itemID}`, {
+      fileSpaceID,
+      branchID,
+      itemID,
+      deletedAt,
+      revision,
+    });
+  }
+
+  protected deleteTombstoneInMemory(fileSpaceID: string, branchID: string, itemID: string): void {
+    this.branchTombstones.delete(`${fileSpaceID}\0${branchID}\0${itemID}`);
+  }
+
+  protected effectiveItemsForBranch(fileSpaceID: string, branchID: string, leafOverrideCutoff?: number): FileSpaceItem[] {
+    const activeBranches = this.activeBranchesForSpace(fileSpaceID);
+    if (!activeBranches.has(branchID)) {
+      return [...this.fileSpaceItems.values()].filter((item) => item.fileSpaceID === fileSpaceID && (item.branchID ?? DEFAULT_BRANCH_ID) === branchID && !item.deletedAt);
+    }
+    const chain = branchAncestorChain(activeBranches, branchID);
+    const versionsByBranch = new Map<string, FileVersionEntry[]>();
+    for (const v of this.fileVersions) {
+      if (v.fileSpaceID !== fileSpaceID) continue;
+      const list = versionsByBranch.get(v.branchID) ?? [];
+      list.push(v);
+      versionsByBranch.set(v.branchID, list);
+    }
+    const tombstonesByBranch = new Map<string, BranchTombstone[]>();
+    for (const t of this.branchTombstones.values()) {
+      if (t.fileSpaceID !== fileSpaceID) continue;
+      const list = tombstonesByBranch.get(t.branchID) ?? [];
+      list.push(t);
+      tombstonesByBranch.set(t.branchID, list);
+    }
+    const deleteRevisionsByItem = new Map<string, number[]>();
+    for (const change of this.fileSpaceChangeRecords.get(fileSpaceID) ?? []) {
+      if (change.operation !== "delete") continue;
+      const list = deleteRevisionsByItem.get(change.itemID) ?? [];
+      list.push(change.revision);
+      deleteRevisionsByItem.set(change.itemID, list);
+    }
+    const originByItemID = new Map<string, string | null>();
+    for (const item of this.fileSpaceItems.values()) {
+      if (item.fileSpaceID === fileSpaceID) {
+        originByItemID.set(item.id, item.originItemID ?? null);
+      }
+    }
+    const liveItemsForLeaf = [...this.fileSpaceItems.values()].filter((item) =>
+      item.fileSpaceID === fileSpaceID && (item.branchID ?? DEFAULT_BRANCH_ID) === branchID && !item.deletedAt,
+    );
+    return resolveEffectiveItems({
+      chain,
+      ...(leafOverrideCutoff === undefined ? {} : { leafOverrideCutoff }),
+      versionsByBranch,
+      liveItemsForLeaf,
+      tombstonesByBranch,
+      deleteRevisionsByItem,
+      originByItemID,
+    });
+  }
+
+  protected decrementVersionBlobRefsInMemory(
+    fileSpaceID: string,
+    versionsToRemove: FileVersionEntry[],
+    now: Date,
+    fallbackStorage: StorageDefaults,
+    reason: string,
+  ): void {
+    if (versionsToRemove.length === 0) return;
+    const removedIDs = new Set(versionsToRemove.map((v) => v.id));
+    const versionIDByKey = new Map<string, string | undefined>();
+    const decrements = new Map<string, number>();
+    for (const v of versionsToRemove) {
+      for (const { key } of collectItemObjectKeys(v)) {
+        decrements.set(key, (decrements.get(key) ?? 0) + 1);
+        if (v.objectKey === key && v.objectVersionID) versionIDByKey.set(key, v.objectVersionID);
+      }
+    }
+    for (let i = this.fileVersions.length - 1; i >= 0; i -= 1) {
+      if (removedIDs.has(this.fileVersions[i]!.id)) {
+        this.fileVersions.splice(i, 1);
+      }
+    }
+    const garbageStorage = this.garbageStorageForFileSpace(fileSpaceID, fallbackStorage);
+    const liveKeys = new Set<string>();
+    for (const item of this.fileSpaceItems.values()) {
+      if (item.fileSpaceID !== fileSpaceID) continue;
+      for (const { key } of collectItemObjectKeys(item)) liveKeys.add(key);
+    }
+    for (const v of this.fileVersions) {
+      if (v.fileSpaceID !== fileSpaceID) continue;
+      for (const { key } of collectItemObjectKeys(v)) liveKeys.add(key);
+    }
+    for (const upload of this.fileSpaceUploads.values()) {
+      if (upload.fileSpaceID !== fileSpaceID) continue;
+      for (const key of pendingUploadObjectKeys(upload)) liveKeys.add(key);
+    }
+    for (const [key, count] of decrements) {
+      const blobKey = `${fileSpaceID}\0${key}`;
+      const blob = this.blobs.get(blobKey);
+      if (blob) {
+        blob.refCount = Math.max(0, blob.refCount - count);
+        if (blob.refCount === 0) {
+          this.blobs.delete(blobKey);
+          if (!liveKeys.has(key) && garbageStorage) {
+            this.enqueueGarbageCandidate({
+              fileSpaceID,
+              teamID: garbageStorage.teamID,
+              storage: garbageStorage.storage,
+              storagePrefix: garbageStorage.storagePrefix,
+              objectKey: key,
+              ...(versionIDByKey.get(key) ? { objectVersionID: versionIDByKey.get(key) } : {}),
+              reason,
+              now,
+            });
+          }
+        }
+      } else if (!liveKeys.has(key) && garbageStorage) {
+        this.enqueueGarbageCandidate({
+          fileSpaceID,
+          teamID: garbageStorage.teamID,
+          storage: garbageStorage.storage,
+          storagePrefix: garbageStorage.storagePrefix,
+          objectKey: key,
+          ...(versionIDByKey.get(key) ? { objectVersionID: versionIDByKey.get(key) } : {}),
+          reason,
+          now,
+        });
+      }
+    }
+  }
+
+  protected sweepOrphanedVersionsInMemory(fileSpaceID: string, now: Date, fallbackStorage: StorageDefaults, reason: string): void {
+    const activeBranches = this.activeBranchesForSpace(fileSpaceID);
+    const deleteMaxByItem = new Map<string, number>();
+    for (const change of this.fileSpaceChangeRecords.get(fileSpaceID) ?? []) {
+      if (change.operation !== "delete") continue;
+      const prev = deleteMaxByItem.get(change.itemID);
+      if (prev === undefined || change.revision > prev) {
+        deleteMaxByItem.set(change.itemID, change.revision);
+      }
+    }
+    const minRevByItem = new Map<string, number>();
+    for (const v of this.fileVersions) {
+      if (v.fileSpaceID !== fileSpaceID) continue;
+      const prev = minRevByItem.get(v.itemID);
+      if (prev === undefined || v.revision < prev) minRevByItem.set(v.itemID, v.revision);
+    }
+    const versionsToRemove = this.fileVersions.filter((v) => {
+      if (v.fileSpaceID !== fileSpaceID) return false;
+      if (this.fileSpaceItems.has(v.itemID)) return false;
+      const deleteRev = deleteMaxByItem.get(v.itemID) ?? null;
+      return !isItemNeededByActiveChildBranches({
+        branches: activeBranches,
+        itemBranchID: v.branchID,
+        itemMinRevision: minRevByItem.get(v.itemID) ?? v.revision,
+        itemDeleteRevision: deleteRev,
+      });
+    });
+    this.decrementVersionBlobRefsInMemory(fileSpaceID, versionsToRemove, now, fallbackStorage, reason);
+  }
+
   protected itemMutationHost(fileSpaceID: string, teamID: string, now: Date): FileSpaceItemMutationHost {
     return {
       replay: async <T>(operation: string, key: string, fingerprint: string): Promise<T | null> => {
@@ -463,8 +864,20 @@ export class MemoryAccountStoreCore {
       requireParentFolder: async (parentItemID) => {
         this.requireParentFolder(fileSpaceID, parentItemID);
       },
-      requireUniqueSiblingName: async (parentItemID, name, excludingItemID) => {
-        this.requireUniqueSiblingName(fileSpaceID, parentItemID, name, excludingItemID);
+      requireUniqueSiblingName: async (parentItemID, name, excludingItemID, branchID, nameKey) => {
+        this.requireUniqueSiblingName(fileSpaceID, parentItemID, name, excludingItemID, branchID, nameKey);
+      },
+      findSiblingByName: async (parentItemID, name, excludingItemID, branchID = DEFAULT_BRANCH_ID, nameKey) => {
+        const caseSensitive = Boolean(this.state.fileSpaces.get(fileSpaceID)?.caseSensitive);
+        const targetKey = nameKey ?? itemNameKey(name, caseSensitive);
+        return [...this.fileSpaceItems.values()].find((item) =>
+          item.fileSpaceID === fileSpaceID
+          && (item.branchID ?? DEFAULT_BRANCH_ID) === branchID
+          && item.parentItemID === parentItemID
+          && item.id !== excludingItemID
+          && !item.deletedAt
+          && (this.itemNameKeys.get(item.id) ?? itemNameKey(item.name, caseSensitive)) === targetKey,
+        ) ?? null;
       },
       requireTeamQuota: async (bytes) => {
         this.requireTeamQuota(teamID, bytes, now);
@@ -475,11 +888,20 @@ export class MemoryAccountStoreCore {
       },
       newPrefixedID: (kind) => prefixedID(kind),
       requireItem: async (itemID) => this.requireItem(fileSpaceID, itemID),
-      insertItem: async (item) => {
+      insertItem: async (item, nameKey) => {
+        const caseSensitive = Boolean(this.state.fileSpaces.get(fileSpaceID)?.caseSensitive);
         this.fileSpaceItems.set(item.id, item);
+        this.itemNameKeys.set(item.id, nameKey ?? itemNameKey(item.name, caseSensitive));
       },
-      updateItem: async (item) => {
+      updateItem: async (item, nameKey) => {
+        const caseSensitive = Boolean(this.state.fileSpaces.get(fileSpaceID)?.caseSensitive);
+        const previous = this.fileSpaceItems.get(item.id);
         this.fileSpaceItems.set(item.id, item);
+        if (nameKey !== undefined) {
+          this.itemNameKeys.set(item.id, nameKey);
+        } else if (previous && previous.name !== item.name) {
+          this.itemNameKeys.set(item.id, itemNameKey(item.name, caseSensitive));
+        }
       },
       saveUpload: async (upload) => {
         this.fileSpaceUploads.set(upload.id, upload);
@@ -561,6 +983,19 @@ export class MemoryAccountStoreCore {
       restoreItem: async (item) => {
         this.fileSpaceItems.set(item.id, item);
       },
+      registerVersion: async (item, revision) => {
+        this.registerVersionInMemory(item, revision, now);
+      },
+      setBranchHead: async (branchID, revision) => {
+        this.setBranchHeadInMemory(fileSpaceID, branchID, revision);
+      },
+      insertTombstone: async (branchID, itemID, deletedAt, revision) => {
+        this.insertTombstoneInMemory(fileSpaceID, branchID, itemID, deletedAt, revision);
+      },
+      deleteTombstone: async (branchID, itemID) => {
+        this.deleteTombstoneInMemory(fileSpaceID, branchID, itemID);
+      },
+      effectiveItems: async (branchID) => this.effectiveItemsForBranch(fileSpaceID, branchID),
     };
   }
 

@@ -13,6 +13,9 @@ const itemNameSchema = z.string().trim().min(1).max(255).refine(
   (name) => name !== "." && name !== ".." && !name.includes("/") && !name.includes("\\"),
   "item name must be a single path component",
 );
+export const branchIDSchema = z.string().trim().min(1).max(255);
+const modeSchema = z.number().int().min(0).max(0o177777);
+const linkTargetSchema = z.string().min(1).max(4096);
 const chunkSizeBytesSchema = z.number().int().min(1).max(1 << 30);
 export const maxProgressiveChunkCount = 10_000;
 
@@ -28,19 +31,35 @@ export const createFileSpaceItemSchema = z.object({
   deviceID: deviceIDSchema,
   idempotencyKey: idempotencyKeySchema,
   baseRevision: revisionSchema,
-  kind: z.enum(["file", "folder"]),
+  kind: z.enum(["file", "folder", "symlink"]),
+  branchID: branchIDSchema.optional(),
   parentItemID: idSchema.nullable().optional(),
   name: itemNameSchema,
+  mode: modeSchema.optional(),
+  linkTarget: linkTargetSchema.optional(),
   contentType: contentTypeSchema.optional(),
   sizeBytes: z.number().int().nonnegative().optional(),
   chunkSizeBytes: chunkSizeBytesSchema.optional(),
   modifiedAt: z.string().datetime().optional(),
 }).superRefine((input, context) => {
-  if (input.kind === "file" && input.sizeBytes === undefined) {
-    context.addIssue({ code: "custom", path: ["sizeBytes"], message: "sizeBytes is required for files" });
+  if (input.kind === "file") {
+    if (input.sizeBytes === undefined) {
+      context.addIssue({ code: "custom", path: ["sizeBytes"], message: "sizeBytes is required for files" });
+    }
+    if (input.linkTarget !== undefined) {
+      context.addIssue({ code: "custom", path: ["linkTarget"], message: "files cannot have linkTarget" });
+    }
   }
-  if (input.kind === "folder" && (input.contentType !== undefined || input.sizeBytes !== undefined || input.chunkSizeBytes !== undefined || input.thumbnailJPEG !== undefined)) {
+  if (input.kind === "folder" && (input.contentType !== undefined || input.sizeBytes !== undefined || input.chunkSizeBytes !== undefined || input.thumbnailJPEG !== undefined || input.linkTarget !== undefined)) {
     context.addIssue({ code: "custom", path: ["kind"], message: "folders cannot have file content" });
+  }
+  if (input.kind === "symlink") {
+    if (input.linkTarget === undefined) {
+      context.addIssue({ code: "custom", path: ["linkTarget"], message: "linkTarget is required for symlinks" });
+    }
+    if (input.contentType !== undefined || input.sizeBytes !== undefined || input.chunkSizeBytes !== undefined || input.thumbnailJPEG !== undefined) {
+      context.addIssue({ code: "custom", path: ["kind"], message: "symlinks cannot have file content" });
+    }
   }
   requireBoundedChunkCount(input, context);
 });
@@ -115,6 +134,13 @@ export const createFileSpaceItemLinkSchema = z.object({
   expiresInSeconds: z.number().int().min(60).max(7 * 24 * 60 * 60).default(86_400),
 });
 
+export const fileSpaceItemsQuerySchema = z.object({
+  parentItemID: z.string().trim().min(1).max(512).optional(),
+  branch: branchIDSchema.optional(),
+  cursor: z.string().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).optional(),
+});
+
 export const fileSpaceChangesQuerySchema = z.object({
   after: z.coerce.number().int().nonnegative().default(0),
   limit: z.coerce.number().int().min(1).max(500).default(100),
@@ -122,11 +148,13 @@ export const fileSpaceChangesQuerySchema = z.object({
 
 export const fileSpaceEventsQuerySchema = z.object({
   after: z.coerce.number().int().nonnegative().default(0),
+  branch: branchIDSchema.optional(),
 });
 
 export const fileSpaceRevisionEventSchema = z.object({
   fileSpaceID: idSchema,
   revision: revisionSchema,
+  branchID: branchIDSchema.optional(),
   emittedAt: z.string().datetime(),
 });
 
@@ -161,9 +189,12 @@ export const publishPrioritySchema = z.object({
 export const fileSpaceItemSchema = z.object({
   id: idSchema,
   fileSpaceID: idSchema,
+  branchID: branchIDSchema.optional(),
   parentItemID: idSchema.nullable(),
-  kind: z.enum(["file", "folder"]),
+  kind: z.enum(["file", "folder", "symlink"]),
   name: itemNameSchema,
+  mode: modeSchema.optional(),
+  linkTarget: linkTargetSchema.optional(),
   version: versionSchema,
   sizeBytes: z.number().int().nonnegative().optional(),
   contentType: contentTypeSchema.optional(),
@@ -171,6 +202,12 @@ export const fileSpaceItemSchema = z.object({
   objectKey: z.string().min(1).optional(),
   objectETag: z.string().min(1).optional(),
   objectVersionID: z.string().min(1).optional(),
+  contentSha256: z.string().min(1).optional(),
+  originItemID: idSchema.nullable().optional(),
+  encrypted: z.boolean().optional(),
+  encryptionIV: z.string().min(1).optional(),
+  slabOffset: z.number().int().nonnegative().optional(),
+  slabLength: z.number().int().positive().optional(),
   chunkSizeBytes: z.number().int().positive().optional(),
   source: z.string().optional(),
   workspace: z.string().optional(),

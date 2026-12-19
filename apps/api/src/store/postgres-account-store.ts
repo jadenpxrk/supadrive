@@ -1,7 +1,9 @@
 
+import type { AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
 import type {
   CreateFileSpaceResponse,
   CreateTeamResponse,
+  EncryptionMode,
   FileSpaceAccess,
   GrantedFileSpaceAccess,
   LoginResponse,
@@ -13,12 +15,15 @@ import type {
 } from "../contracts/account.js";
 import { fileSpaceDeletionDelayDays, fileSpaceDeletionPhrase } from "../contracts/account.js";
 import type { Queryable } from "../db/postgres.js";
+import { generateAccessKeySecret, isAccessKeyToken } from "../services/access-key.js";
 import {
   buildAppConfig,
   type AccountStore,
+  type FileSpaceEncryptionRecord,
   type LoginCode,
   type SessionRecord,
   type StorageDefaults,
+  type TeamStorageConfigRecord,
 } from "./account-store.js";
 import {
   includedStorageBytes,
@@ -33,6 +38,9 @@ import {
   memberFileSpaceAccess,
 } from "./workspace-membership.js";
 import {
+  accessKeyColumns,
+  accessKeyFromRow,
+  ensureMainBranch,
   fileSpaceColumns,
   fileSpaceFromRow,
   iso,
@@ -40,6 +48,7 @@ import {
   teamFromRow,
   userFromRow,
   workspaceFromRow,
+  type AccessKeyRow,
   type FileSpaceRow,
   type InviteRow,
   type TeamRow,
@@ -56,6 +65,7 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
     await this.database.query(`
       UPDATE supadrive_storage_locations
       SET bucket = $1, region = $2, endpoint_url = $3, prefix = $4
+      WHERE is_custom = false
     `, [storage.bucket, storage.region, storage.endpointURL, storage.prefix]);
     await this.database.query(`
       UPDATE supadrive_file_space_garbage_candidates
@@ -263,6 +273,10 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
     token: string;
     now: Date;
     storage: StorageDefaults;
+    caseSensitive?: boolean;
+    encryptionMode?: EncryptionMode;
+    kmsKeyArn?: string;
+    wrappedDek?: string;
   }): Promise<CreateFileSpaceResponse> {
     const session = await this.requireSession({ token: input.token, now: input.now });
     if (!await this.isTeamMember(input.teamID, session.userID)) {
@@ -283,19 +297,29 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
       LIMIT 1
     `, [workspace.id, input.name])).rows[0];
 
+    const encryptionMode = input.encryptionMode ?? "none";
     const fileSpace = existing
       ? fileSpaceFromRow(existing)
       : fileSpaceFromRow((await this.database.query<FileSpaceRow>(`
-        INSERT INTO supadrive_file_spaces (id, team_id, workspace_id, name, created_by, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO supadrive_file_spaces (
+          id, team_id, workspace_id, name, created_by, created_at, case_sensitive,
+          encryption_mode, kms_key_arn, wrapped_dek, dek_version
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)
         RETURNING ${fileSpaceColumns}
-      `, [prefixedID("filespace"), team.id, workspace.id, input.name, user.id, new Date().toISOString()])).rows[0]);
+      `, [
+        prefixedID("filespace"), team.id, workspace.id, input.name, user.id, new Date().toISOString(),
+        input.caseSensitive ?? false, encryptionMode, input.kmsKeyArn ?? null,
+        encryptionMode === "managed_kms" ? (input.wrappedDek ?? null) : null,
+      ])).rows[0]);
 
     await this.database.query(`
       INSERT INTO supadrive_file_space_revisions (file_space_id, revision)
       VALUES ($1, 0)
       ON CONFLICT (file_space_id) DO NOTHING
     `, [fileSpace.id]);
+
+    await ensureMainBranch(this.database, fileSpace.id, fileSpace.createdBy, fileSpace.createdAt);
 
     if (!existing) {
       await this.database.query(`
@@ -773,5 +797,277 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
       VALUES ($1, $2, $3, $4, $5)
       ON CONFLICT (file_space_id, user_id) DO UPDATE SET access = EXCLUDED.access
     `, [input.fileSpaceID, input.teamID, input.userID, input.access, input.now.toISOString()]);
+  }
+
+  async createAccessKey(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    name: string;
+    access: GrantedFileSpaceAccess;
+    branchID?: string;
+    expiresAt: string | null;
+    token: string;
+    now: Date;
+  }): Promise<CreatedAccessKey> {
+    const session = await this.requireSession({ token: input.token, now: input.now });
+    if (!await this.isTeamMember(input.teamID, session.userID)) {
+      throw new Error("team not found");
+    }
+    const workspace = await this.workspaceByID(input.workspaceID);
+    const fileSpace = await this.fileSpaceByID(input.fileSpaceID);
+    if (!workspace || !fileSpace || workspace.teamID !== input.teamID || fileSpace.workspaceID !== workspace.id) {
+      throw new Error("filespace not found");
+    }
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    if (!await this.canAccessFileSpace(session.userID, fileSpace.id, "write")) {
+      throw new Error("forbidden");
+    }
+    const { secret, keyPrefix, keyHash } = generateAccessKeySecret();
+    const row = (await this.database.query<AccessKeyRow>(`
+      INSERT INTO supadrive_access_keys (
+        id, team_id, workspace_id, file_space_id, branch_id, name, key_prefix, key_hash,
+        access, created_by, created_at, expires_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      RETURNING ${accessKeyColumns}
+    `, [
+      prefixedID("key"),
+      input.teamID,
+      input.workspaceID,
+      input.fileSpaceID,
+      input.branchID ?? null,
+      input.name,
+      keyPrefix,
+      keyHash,
+      input.access,
+      session.userID,
+      input.now.toISOString(),
+      input.expiresAt,
+    ])).rows[0];
+    return { ...accessKeyFromRow(row), secret };
+  }
+
+  async listAccessKeys(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+  }): Promise<AccessKeySummary[]> {
+    const session = await this.requireSession({ token: input.token, now: input.now });
+    if (!await this.isTeamMember(input.teamID, session.userID)) {
+      throw new Error("team not found");
+    }
+    const workspace = await this.workspaceByID(input.workspaceID);
+    const fileSpace = await this.fileSpaceByID(input.fileSpaceID);
+    if (!workspace || !fileSpace || workspace.teamID !== input.teamID || fileSpace.workspaceID !== workspace.id) {
+      throw new Error("filespace not found");
+    }
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    if (!await this.canAccessFileSpace(session.userID, fileSpace.id, "read")) {
+      throw new Error("filespace not found");
+    }
+    const rows = (await this.database.query<AccessKeyRow>(`
+      SELECT ${accessKeyColumns}
+      FROM supadrive_access_keys
+      WHERE team_id = $1 AND workspace_id = $2 AND file_space_id = $3
+      ORDER BY created_at DESC, id ASC
+    `, [input.teamID, input.workspaceID, input.fileSpaceID])).rows;
+    return rows.map(accessKeyFromRow);
+  }
+
+  async revokeAccessKey(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    keyID: string;
+    token: string;
+    now: Date;
+  }): Promise<void> {
+    const session = await this.requireSession({ token: input.token, now: input.now });
+    if (!await this.isTeamMember(input.teamID, session.userID)) {
+      throw new Error("team not found");
+    }
+    const workspace = await this.workspaceByID(input.workspaceID);
+    const fileSpace = await this.fileSpaceByID(input.fileSpaceID);
+    if (!workspace || !fileSpace || workspace.teamID !== input.teamID || fileSpace.workspaceID !== workspace.id) {
+      throw new Error("filespace not found");
+    }
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    if (!await this.canAccessFileSpace(session.userID, fileSpace.id, "write")) {
+      throw new Error("forbidden");
+    }
+    const result = await this.database.query(`
+      UPDATE supadrive_access_keys
+      SET revoked_at = COALESCE(revoked_at, $5)
+      WHERE id = $1 AND team_id = $2 AND workspace_id = $3 AND file_space_id = $4
+      RETURNING id
+    `, [input.keyID, input.teamID, input.workspaceID, input.fileSpaceID, input.now.toISOString()]);
+    if (result.rowCount !== 1) {
+      throw new Error("access key not found");
+    }
+  }
+
+  async fileSpaceEncryption(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<FileSpaceEncryptionRecord> {
+    await this.storageGrantContext({ ...input, minAccess: "read" });
+    const row = (await this.database.query<{
+      id: string;
+      encryption_mode: EncryptionMode;
+      kms_key_arn: string | null;
+      wrapped_dek: string | null;
+      dek_version: number | string;
+    }>(`
+      SELECT id, encryption_mode, kms_key_arn, wrapped_dek, dek_version
+      FROM supadrive_file_spaces
+      WHERE id = $1 AND team_id = $2 AND workspace_id = $3
+    `, [input.fileSpaceID, input.teamID, input.workspaceID])).rows[0];
+    if (!row) {
+      throw new Error("filespace not found");
+    }
+    return {
+      fileSpaceID: row.id,
+      encryptionMode: row.encryption_mode,
+      kmsKeyArn: row.kms_key_arn,
+      wrappedDek: row.wrapped_dek,
+      dekVersion: Number(row.dek_version),
+    };
+  }
+
+  private async requireTeamOwnerSession(teamID: string, token: string, now: Date): Promise<void> {
+    if (isAccessKeyToken(token)) {
+      throw new Error("forbidden: access keys cannot manage storage configuration");
+    }
+    const session = await this.requireSession({ token, now });
+    const role = await this.teamRole(teamID, session.userID);
+    if (!role) {
+      throw new Error("team not found");
+    }
+    if (!canManageTeam(role)) {
+      throw new Error("forbidden");
+    }
+  }
+
+  async teamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<TeamStorageConfigRecord> {
+    await this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    return await this.storageRecordForTeam(input.teamID, input.storage);
+  }
+
+  async setTeamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    bucket: string;
+    region: string;
+    endpointURL?: string;
+    prefix: string;
+    accessKeyIDEnc?: string;
+    secretAccessKeyEnc?: string;
+    iamRoleArn?: string;
+    kmsKeyArn?: string;
+  }): Promise<TeamStorageConfigRecord> {
+    await this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    const updatedAt = input.now.toISOString();
+    await this.database.query(`
+      INSERT INTO supadrive_storage_locations (
+        team_id, bucket, region, endpoint_url, prefix,
+        access_key_id_enc, secret_access_key_enc, iam_role_arn, kms_key_arn, is_custom, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10)
+      ON CONFLICT (team_id) DO UPDATE SET
+        bucket = EXCLUDED.bucket,
+        region = EXCLUDED.region,
+        endpoint_url = EXCLUDED.endpoint_url,
+        prefix = EXCLUDED.prefix,
+        access_key_id_enc = EXCLUDED.access_key_id_enc,
+        secret_access_key_enc = EXCLUDED.secret_access_key_enc,
+        iam_role_arn = EXCLUDED.iam_role_arn,
+        kms_key_arn = EXCLUDED.kms_key_arn,
+        is_custom = true,
+        updated_at = EXCLUDED.updated_at
+    `, [
+      input.teamID,
+      input.bucket,
+      input.region,
+      input.endpointURL ?? null,
+      input.prefix,
+      input.accessKeyIDEnc ?? null,
+      input.secretAccessKeyEnc ?? null,
+      input.iamRoleArn ?? null,
+      input.kmsKeyArn ?? null,
+      updatedAt,
+    ]);
+    return {
+      teamID: input.teamID,
+      bucket: input.bucket,
+      region: input.region,
+      ...(input.endpointURL ? { endpointURL: input.endpointURL } : {}),
+      prefix: input.prefix,
+      isCustom: true,
+      ...(input.accessKeyIDEnc ? { accessKeyIDEnc: input.accessKeyIDEnc } : {}),
+      ...(input.secretAccessKeyEnc ? { secretAccessKeyEnc: input.secretAccessKeyEnc } : {}),
+      ...(input.iamRoleArn ? { iamRoleArn: input.iamRoleArn } : {}),
+      ...(input.kmsKeyArn ? { kmsKeyArn: input.kmsKeyArn } : {}),
+      updatedAt,
+    };
+  }
+
+  async deleteTeamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<TeamStorageConfigRecord> {
+    await this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    const updatedAt = input.now.toISOString();
+    await this.database.query(`
+      INSERT INTO supadrive_storage_locations (
+        team_id, bucket, region, endpoint_url, prefix,
+        access_key_id_enc, secret_access_key_enc, iam_role_arn, kms_key_arn, is_custom, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, NULL, NULL, NULL, NULL, false, $6)
+      ON CONFLICT (team_id) DO UPDATE SET
+        bucket = EXCLUDED.bucket,
+        region = EXCLUDED.region,
+        endpoint_url = EXCLUDED.endpoint_url,
+        prefix = EXCLUDED.prefix,
+        access_key_id_enc = NULL,
+        secret_access_key_enc = NULL,
+        iam_role_arn = NULL,
+        kms_key_arn = NULL,
+        is_custom = false,
+        updated_at = EXCLUDED.updated_at
+    `, [
+      input.teamID,
+      input.storage.bucket,
+      input.storage.region,
+      input.storage.endpointURL ?? null,
+      input.storage.prefix,
+      updatedAt,
+    ]);
+    return {
+      teamID: input.teamID,
+      bucket: input.storage.bucket,
+      region: input.storage.region,
+      ...(input.storage.endpointURL ? { endpointURL: input.storage.endpointURL } : {}),
+      prefix: input.storage.prefix,
+      isCustom: false,
+      updatedAt,
+    };
   }
 }

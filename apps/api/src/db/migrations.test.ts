@@ -49,9 +49,9 @@ describe("database migrations", () => {
       `);
       await database.query(`
         INSERT INTO supadrive_file_space_items
-          (id, file_space_id, kind, name, version, modified_at)
+          (id, file_space_id, kind, name, name_key, version, modified_at)
         VALUES
-          ('item-a', 'filespace-a', 'folder', 'Folder A', 1, '2026-01-01T00:00:00.000Z')
+          ('item-a', 'filespace-a', 'folder', 'Folder A', 'folder a', 1, '2026-01-01T00:00:00.000Z')
       `);
 
       await expect(database.query(`
@@ -65,16 +65,16 @@ describe("database migrations", () => {
       `);
       await database.query(`
         INSERT INTO supadrive_file_space_items
-          (id, file_space_id, kind, name, version, modified_at)
+          (id, file_space_id, kind, name, name_key, version, modified_at)
         VALUES
-          ('item-b', 'filespace-b', 'folder', 'Folder B', 1, '2026-01-01T00:00:00.000Z')
+          ('item-b', 'filespace-b', 'folder', 'Folder B', 'folder b', 1, '2026-01-01T00:00:00.000Z')
       `);
 
       await expect(database.query(`
         INSERT INTO supadrive_file_space_items
-          (id, file_space_id, parent_item_id, kind, name, version, modified_at)
+          (id, file_space_id, parent_item_id, kind, name, name_key, version, modified_at)
         VALUES
-          ('child-a', 'filespace-a', 'item-b', 'file', 'Child A', 1, '2026-01-01T00:00:00.000Z')
+          ('child-a', 'filespace-a', 'item-b', 'file', 'Child A', 'child a', 1, '2026-01-01T00:00:00.000Z')
       `)).rejects.toThrow();
 
       await expect(database.query(`

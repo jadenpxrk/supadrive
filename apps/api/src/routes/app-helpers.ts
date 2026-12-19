@@ -7,7 +7,9 @@ import type { ApiConfig } from "../config.js";
 import { legacyControlManifestSchema, type priorityRequestSchema } from "../contracts/files.js";
 import { type StorageGrantRequest } from "../contracts/storage.js";
 import type { RateLimiter, RateLimitPolicy } from "../security/rate-limiter.js";
-import { joinPrefix, type AccountStore } from "../store/account-store.js";
+import { decryptSecretString, type KeyWrapper } from "../services/envelope-crypto.js";
+import { joinPrefix, type AccountStore, type StorageDefaults, type StorageGrantContext } from "../store/account-store.js";
+import type { ObjectStoreCredentials } from "../storage/object-store-client.js";
 import {
   parseItemChunks,
   progressiveChunkCount,
@@ -80,23 +82,52 @@ export function chunkCommitResponse(result: Awaited<ReturnType<AccountStore["com
   };
 }
 
+export function resolveStorageCredentials(
+  grantContext: StorageGrantContext,
+  masterKey: Buffer | null,
+): ObjectStoreCredentials | undefined {
+  const auth = grantContext.storageAuth;
+  if (!auth?.isCustom || !auth.accessKeyIDEnc || !auth.secretAccessKeyEnc) {
+    return undefined;
+  }
+  if (!masterKey) {
+    throw new Error("encryption master key is not configured");
+  }
+  return {
+    accessKeyId: decryptSecretString(masterKey, auth.accessKeyIDEnc),
+    secretAccessKey: decryptSecretString(masterKey, auth.secretAccessKeyEnc),
+  };
+}
+
+export async function resolveFileSpaceDek(
+  store: AccountStore,
+  keyWrapper: KeyWrapper,
+  scope: { teamID: string; workspaceID: string; fileSpaceID: string; token: string; now: Date; storage: StorageDefaults },
+): Promise<Buffer | null> {
+  const encryption = await store.fileSpaceEncryption(scope);
+  if (encryption.encryptionMode !== "managed_kms" || !encryption.wrappedDek) {
+    return null;
+  }
+  return await keyWrapper.decryptDataKey(encryption.wrappedDek, encryption.kmsKeyArn ?? undefined);
+}
+
 export async function authorizedObjectIdentity(
   objectStore: FileSpaceObjectStore,
   store: AccountStore,
   context: Awaited<ReturnType<AccountStore["storageGrantContext"]>>,
   scope: Parameters<AccountStore["fileSpaceSnapshot"]>[0],
   objectKey: string,
+  credentials?: ObjectStoreCredentials,
 ): Promise<{ versionID?: string; etag?: string }> {
   const state = await store.fileSpaceBootstrapState(scope);
   if (state.bootstrapped) {
-    for (const item of (await store.fileSpaceSnapshot(scope)).items) {
-      if (item.objectKey === objectKey) return { versionID: item.objectVersionID, etag: item.objectETag };
-      if ((item.chunks ?? []).some((chunk) => chunk.key === objectKey)) return {};
-    }
+    const match = await store.findAuthorizedObjectIdentity({ ...scope, objectKey });
+    if (match) return match;
   } else if (context.fullSpaceAccess) {
     const appConfig = context.appConfig;
     const stored = await objectStore.getControlManifest({
       bucket: appConfig.bucket!, region: appConfig.region!, endpointURL: appConfig.endpointURL, objectKey: appConfig.controlKey!,
+      ...(credentials ? { credentials } : {}),
     });
     if (stored) {
       const manifest = legacyControlManifestSchema.parse(JSON.parse(stored.body));
@@ -135,6 +166,7 @@ export async function uploadingResponse(
   issuer: StorageGrantIssuer,
   grantContext: Awaited<ReturnType<AccountStore["storageGrantContext"]>>,
   result: Extract<Awaited<ReturnType<AccountStore["prepareFileReplacement"]>>, { status: "uploading" }>,
+  credentials?: ObjectStoreCredentials,
 ) {
   const expiresAt = result.upload.expiresAt;
   const grant = await issuer.issue({
@@ -146,6 +178,7 @@ export async function uploadingResponse(
     contentType: result.item.contentType,
     contentLength: result.upload.expectedSizeBytes,
     expiresAt,
+    ...(credentials ? { credentials } : {}),
   });
   return {
     status: result.status,
@@ -167,6 +200,7 @@ export async function bootstrapFileSpace(
   store: AccountStore,
   context: Awaited<ReturnType<AccountStore["storageGrantContext"]>>,
   scope: Parameters<AccountStore["fileSpaceSnapshot"]>[0],
+  credentials?: ObjectStoreCredentials,
 ): Promise<boolean> {
   const { appConfig } = context;
   if (!appConfig.bucket || !appConfig.region || !appConfig.controlKey) {
@@ -179,15 +213,17 @@ export async function bootstrapFileSpace(
     region: appConfig.region,
     endpointURL: appConfig.endpointURL,
     objectKey: appConfig.controlKey,
+    ...(credentials ? { credentials } : {}),
   });
   if (stored === null) {
     const emptyBody = JSON.stringify({ schemaVersion: 1, workspace: context.workspace.name, revision: 0, files: [], directories: [] }, null, 2) + "\n";
     const initialized = await objectStore.initializeControlManifest({
       bucket: appConfig.bucket, region: appConfig.region, endpointURL: appConfig.endpointURL,
       objectKey: appConfig.controlKey, body: emptyBody,
+      ...(credentials ? { credentials } : {}),
     });
     if (initialized) return await store.bootstrapFileSpace({ ...scope, manifest: legacyControlManifestSchema.parse(JSON.parse(emptyBody)) });
-    return await bootstrapFileSpace(objectStore, store, context, scope);
+    return await bootstrapFileSpace(objectStore, store, context, scope, credentials);
   }
   if (!stored.etag) throw new Error("legacy control manifest cannot be fenced");
   const manifest = legacyControlManifestSchema.parse(JSON.parse(stored.body));
@@ -195,6 +231,7 @@ export async function bootstrapFileSpace(
   await objectStore.claimControlManifest({
     bucket: appConfig.bucket, region: appConfig.region, endpointURL: appConfig.endpointURL,
     objectKey: appConfig.controlKey, body: fencedBody, expectedETag: stored.etag,
+    ...(credentials ? { credentials } : {}),
   });
   return await store.bootstrapFileSpace({ ...scope, manifest });
 }

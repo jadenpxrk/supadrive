@@ -33,14 +33,27 @@ export const workspaceSchema = z.object({
 export const fileSpaceDeletionPhrase = "delete space";
 export const fileSpaceDeletionDelayDays = 7;
 
+export const encryptionModeSchema = z.enum(["none", "managed_kms", "client_e2ee"]);
+
 export const fileSpaceSchema = z.object({
   id: idSchema,
   teamID: idSchema,
   workspaceID: idSchema,
   name: z.string().min(1).max(maximumNameLength),
+  caseSensitive: z.boolean().optional(),
+  encryptionMode: encryptionModeSchema.optional(),
+  kmsKeyArn: z.string().min(1).max(512).nullable().optional(),
+  dekVersion: z.number().int().positive().optional(),
   createdBy: idSchema.optional(),
   createdAt: z.string(),
   purgeAt: z.string().optional(),
+});
+
+export const fileSpaceEncryptionResponseSchema = z.object({
+  fileSpaceID: idSchema,
+  encryptionMode: encryptionModeSchema,
+  kmsKeyArn: z.string().nullable(),
+  dekVersion: z.number().int().positive(),
 });
 
 export const scheduleFileSpaceDeletionSchema = z.object({
@@ -96,6 +109,9 @@ export const createTeamSchema = z.object({
 export const createFileSpaceSchema = z.object({
   name: z.string().trim().min(1).max(maximumNameLength),
   deviceID: deviceIDSchema,
+  caseSensitive: z.boolean().optional(),
+  encryptionMode: encryptionModeSchema.default("none"),
+  kmsKeyArn: z.string().trim().min(1).max(512).optional(),
 });
 
 export const teamRoleSchema = z.enum(["owner", "member"]);
@@ -204,6 +220,8 @@ export type User = z.infer<typeof userSchema>;
 export type Team = z.infer<typeof teamSchema>;
 export type Workspace = z.infer<typeof workspaceSchema>;
 export type FileSpace = z.infer<typeof fileSpaceSchema>;
+export type EncryptionMode = z.infer<typeof encryptionModeSchema>;
+export type FileSpaceEncryptionResponse = z.infer<typeof fileSpaceEncryptionResponseSchema>;
 export type ScheduleFileSpaceDeletion = z.infer<typeof scheduleFileSpaceDeletionSchema>;
 export type FileSpaceWithAppConfig = z.infer<typeof fileSpaceWithAppConfigSchema>;
 export type AppConfig = z.infer<typeof appConfigSchema>;

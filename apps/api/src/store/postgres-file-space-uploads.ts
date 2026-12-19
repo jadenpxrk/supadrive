@@ -14,25 +14,39 @@ import { PostgresAccountStoreCore } from "./postgres-account-core.js";
 export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
   async createFileSpaceItem(input: CreateFileSpaceItemStoreInput & { objectPrefix: string }): Promise<CommittedItemMutation | UploadingItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.parentItemID);
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
+    await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.parentItemID);
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
-      itemMutations.createFileSpaceItem(postgresItemMutationHost(client, { ...input, storage }), input),
+      itemMutations.createFileSpaceItem(
+        postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
+        { ...input, ...(branchID ? { branchID } : {}) },
+      ),
     );
   }
 
   async prepareFileReplacement(input: FileSpaceScopeInput & {
     deviceID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string;
-    itemID: string; sizeBytes: number; chunkSizeBytes?: number; contentType?: string; name?: string; parentItemID?: string | null; modifiedAt: string; objectPrefix: string;
+    itemID: string; sizeBytes: number; chunkSizeBytes?: number; contentType?: string; contentSha256?: string; reuseObjectKey?: string; encrypted?: boolean; encryptionIV?: string; encryptedSizeBytes?: number; slabOffset?: number; slabLength?: number; name?: string; nameKey?: string; mode?: number; parentItemID?: string | null; modifiedAt: string; objectPrefix: string;
   }): Promise<UploadingItemMutation | CommittedItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.itemID);
-    if (input.parentItemID !== undefined) {
-      await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.parentItemID);
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
+    if (context.principalKind === "access_key") {
+      if (context.accessKeyAccess !== "write") throw new Error("forbidden");
+    } else {
+      await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
+    }
+    if (input.parentItemID !== undefined && context.principalKind !== "access_key") {
+      await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.parentItemID);
     }
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
-      itemMutations.prepareFileReplacement(postgresItemMutationHost(client, { ...input, storage }), input),
+      itemMutations.prepareFileReplacement(
+        postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
+        { ...input, ...(branchID ? { branchID } : {}) },
+      ),
     );
   }
 
@@ -47,10 +61,11 @@ export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
       SELECT 1 FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
     `, [row.upload.item.id, input.fileSpaceID])).rows[0];
     const startItemID = exists ? row.upload.item.id : row.upload.item.parentItemID;
-    await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, startItemID);
+    await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, startItemID);
     if (row.upload.replacementParentItemID !== undefined) {
-      await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, row.upload.replacementParentItemID);
+      await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, row.upload.replacementParentItemID);
     }
+    this.requireBranchForContext(context, row.upload.item.branchID);
     return row.upload;
   }
 
@@ -60,10 +75,10 @@ export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
   }
 
   async completeChunkUpload(input: FileSpaceScopeInput & { uploadID: string; index: number; idempotencyKey: string; requestFingerprint: string }): Promise<CommittedChunkMutation> {
-    await this.storageGrantContext(input);
+    const context = await this.storageGrantContext(input);
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
-      itemMutations.completeChunkUpload(postgresItemMutationHost(client, { ...input, storage }), input),
+      itemMutations.completeChunkUpload(postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }), input),
     );
   }
 
@@ -72,13 +87,14 @@ export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
     return await readIdempotency<CommittedItemMutation>(this.database, input.fileSpaceID, input.idempotencyKey, "finalize-upload", input.requestFingerprint);
   }
 
-  async finalizeFileUpload(input: FileSpaceScopeInput & { uploadID: string; idempotencyKey: string; baseRevision: number; identity?: import("../storage/file-space-object-store.js").ObjectIdentity; requestFingerprint: string }): Promise<CommittedItemMutation> {
+  async finalizeFileUpload(input: FileSpaceScopeInput & { uploadID: string; idempotencyKey: string; baseRevision: number; identity?: import("../storage/file-space-object-store.js").ObjectIdentity; contentSha256?: string; encrypted?: boolean; encryptionIV?: string; requestFingerprint: string }): Promise<CommittedItemMutation> {
     const replay = await this.finalizedFileUpload(input);
     if (replay) return replay;
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
     await this.pendingFileUpload(input);
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
-      itemMutations.finalizeFileUpload(postgresItemMutationHost(client, { ...input, storage }), input),
+      itemMutations.finalizeFileUpload(postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }), input),
     );
   }
 }

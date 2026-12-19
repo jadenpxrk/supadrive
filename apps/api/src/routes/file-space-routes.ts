@@ -13,6 +13,7 @@ import {
   deleteFileSpaceItemSchema,
   fileSpaceChangesQuerySchema,
   fileSpaceEventsQuerySchema,
+  fileSpaceItemsQuerySchema,
   finalizeFileUploadSchema,
   prepareFileReplacementSchema,
   publishPrioritySchema,
@@ -21,6 +22,7 @@ import {
   updateFileSpaceItemSchema,
 } from "../contracts/files.js";
 import { jsonError } from "./errors.js";
+import { encryptEnvelope } from "../services/envelope-crypto.js";
 import { collectObjectGarbage } from "../services/object-garbage-collector.js";
 import { sessionTokenFromAuthorization } from "../store/account-store.js";
 import { progressiveChunkGeometry } from "../store/file-space-store.js";
@@ -34,10 +36,20 @@ import {
   fileSpaceScope,
   mutationFingerprint,
   progressiveUploadingResponse,
-  publishControlManifest,
+  resolveFileSpaceDek,
+  resolveStorageCredentials,
   uploadingResponse,
   validatePriorityRequest,
 } from "./app-helpers.js";
+
+function matchesETag(header: string, etag: string): boolean {
+  const normalize = (value: string) => value.trim().replace(/^W\//, "");
+  const target = normalize(etag);
+  return header.split(",").some((part) => {
+    const candidate = normalize(part);
+    return candidate === "*" || candidate === target;
+  });
+}
 
 export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): void {
   const {
@@ -66,14 +78,36 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       if (target !== "control" && target !== "priority") return context.notFound();
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
-      const snapshot = await store.fileSpaceSnapshot(scope);
-      const body = JSON.stringify(target === "control" ? controlManifest(snapshot, grantContext) : { requests: [] });
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, resolveStorageCredentials(grantContext, ctx.masterKey));
       context.header("Cache-Control", "private, no-store");
-      context.header("ETag", `"${createHash("sha256").update(body).digest("hex")}"`);
+      const ifNoneMatch = context.req.header("if-none-match");
+      if (target === "priority") {
+        const body = JSON.stringify({ requests: [] });
+        const etag = `"${createHash("sha256").update(body).digest("hex")}"`;
+        context.header("ETag", etag);
+        if (ifNoneMatch && matchesETag(ifNoneMatch, etag)) return context.body(null, 304);
+        context.header("Content-Type", "application/json");
+        context.header("Content-Length", String(Buffer.byteLength(body)));
+        return context.req.method === "HEAD" ? context.body(null) : context.body(body);
+      }
+      const state = await store.fileSpaceBootstrapState(scope);
+      const scopeHash = await store.principalScopeHash(scope);
+      const initialETag = `"rev-${state.revision}-${scopeHash}"`;
+      if (ifNoneMatch && matchesETag(ifNoneMatch, initialETag)) {
+        context.header("ETag", initialETag);
+        return context.body(null, 304);
+      }
+      if (context.req.method === "HEAD") {
+        context.header("ETag", initialETag);
+        context.header("Content-Type", "application/json");
+        return context.body(null);
+      }
+      const snapshot = await store.fileSpaceSnapshot(scope);
+      const body = JSON.stringify(controlManifest(snapshot, grantContext));
+      context.header("ETag", `"rev-${snapshot.revision}-${scopeHash}"`);
       context.header("Content-Type", "application/json");
       context.header("Content-Length", String(Buffer.byteLength(body)));
-      return context.req.method === "HEAD" ? context.body(null) : context.body(body);
+      return context.body(body);
     } catch (error) { return jsonError(context, error); }
   });
 
@@ -81,8 +115,19 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
     try {
       const token = sessionTokenFromAuthorization(context.req.header("authorization"));
       if (!token) return context.text("missing session token", 401);
+      const query = fileSpaceItemsQuerySchema.parse(context.req.query());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
-      return context.json(await store.fileSpaceSnapshot(scope));
+      const branchScope = query.branch ? { ...scope, branchID: query.branch } : scope;
+      const paginated = query.limit !== undefined || query.parentItemID !== undefined || query.cursor !== undefined;
+      if (!paginated) {
+        return context.json(await store.fileSpaceSnapshot(branchScope));
+      }
+      return context.json(await store.listFileSpaceItems({
+        ...branchScope,
+        ...(query.parentItemID !== undefined ? { parentItemID: query.parentItemID === "root" ? null : query.parentItemID } : {}),
+        ...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
+        limit: query.limit ?? 1000,
+      }));
     } catch (error) {
       return jsonError(context, error);
     }
@@ -142,6 +187,11 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         return context.text("missing session token", 401);
       }
       const input = createFileSpaceSchema.parse(await context.req.json());
+      let wrappedDek: string | undefined;
+      if (input.encryptionMode === "managed_kms") {
+        const generated = await ctx.keyWrapper.generateDataKey(input.kmsKeyArn);
+        wrappedDek = generated.wrappedDek;
+      }
       const created = await store.createFileSpace({
         teamID: context.req.param("teamID"),
         workspaceID: context.req.param("workspaceID"),
@@ -150,8 +200,31 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         token,
         now: now(),
         storage: config.storage,
+        ...(input.caseSensitive === undefined ? {} : { caseSensitive: input.caseSensitive }),
+        encryptionMode: input.encryptionMode,
+        ...(input.kmsKeyArn ? { kmsKeyArn: input.kmsKeyArn } : {}),
+        ...(wrappedDek ? { wrappedDek } : {}),
       });
       return context.json(created);
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.get("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/encryption", async (context) => {
+    try {
+      const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+      if (!token) {
+        return context.text("missing session token", 401);
+      }
+      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const encryption = await store.fileSpaceEncryption(scope);
+      return context.json({
+        fileSpaceID: encryption.fileSpaceID,
+        encryptionMode: encryption.encryptionMode,
+        kmsKeyArn: encryption.kmsKeyArn,
+        dekVersion: encryption.dekVersion,
+      });
     } catch (error) {
       return jsonError(context, error);
     }
@@ -208,13 +281,14 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       }
       if (config.allowLegacyStorageUploads) return cutoverPending(context);
       const input = createFileSpaceItemSchema.parse(await context.req.json());
-      const scope = fileSpaceScope(context, token, now(), config.storage, "read");
+      const scope = { ...fileSpaceScope(context, token, now(), config.storage, "read"), ...(input.branchID ? { branchID: input.branchID } : {}) };
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) {
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) {
         return context.text("device not authorized", 403);
       }
       await store.assertItemWrite({ ...scope, itemID: input.parentItemID ?? null });
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const credentials = resolveStorageCredentials(grantContext, ctx.masterKey);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, credentials);
       const result = await store.createFileSpaceItem({
         ...scope,
         ...input,
@@ -224,24 +298,30 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         requestFingerprint: mutationFingerprint("create-item", input.deviceID, context.req.param("fileSpaceID"), input),
         ...(input.thumbnailJPEG ? { beforePublish: async (item) => {
           const storage = grantContext.appConfig;
+          const thumbKey = thumbnailObjectKey(storage.objectPrefix!, item.id, item.objectKey!);
+          let body: Uint8Array = Buffer.from(input.thumbnailJPEG!, "base64");
+          if (grantContext.fileSpace.encryptionMode === "managed_kms") {
+            const dek = await resolveFileSpaceDek(store, ctx.keyWrapper, scope);
+            if (!dek) throw new Error("data encryption key is unavailable");
+            body = encryptEnvelope(dek, Buffer.from(body), `${scope.fileSpaceID}:thumb:${thumbKey}`);
+          }
           await fileSpaceObjectStore.putThumbnail({
             bucket: storage.bucket!, region: storage.region!, endpointURL: storage.endpointURL,
-            objectKey: thumbnailObjectKey(storage.objectPrefix!, item.id, item.objectKey!),
-            body: Buffer.from(input.thumbnailJPEG!, "base64"),
+            objectKey: thumbKey,
+            body,
+            ...(credentials ? { credentials } : {}),
           });
         } } : {}),
       });
       if (result.status === "uploading") {
         if (result.revision !== undefined) {
-          await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
           await notifyCommittedRevision(scope, result.revision, input.deviceID);
         }
         if (result.upload.progressive && result.revision !== undefined) {
           return context.json(progressiveUploadingResponse(result), 201);
         }
-        return context.json(await uploadingResponse(storageGrantIssuer, grantContext, result), 201);
+        return context.json(await uploadingResponse(storageGrantIssuer, grantContext, result, credentials), 201);
       }
-      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
       await notifyCommittedRevision(scope, result.revision, input.deviceID);
       return context.json(result, 201);
     } catch (error) {
@@ -257,9 +337,10 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const input = prepareFileReplacementSchema.parse(await context.req.json());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
       await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const credentials = resolveStorageCredentials(grantContext, ctx.masterKey);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, credentials);
       const result = await store.prepareFileReplacement({
         ...scope,
         ...input,
@@ -269,16 +350,14 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         requestFingerprint: mutationFingerprint("replace-file", input.deviceID, context.req.param("itemID"), input),
       });
       if (result.status === "committed") {
-        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
         await notifyCommittedRevision(scope, result.revision, input.deviceID);
         return context.json(result);
       }
       if (result.upload.progressive && result.revision !== undefined) {
-        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
         await notifyCommittedRevision(scope, result.revision, input.deviceID);
         return context.json(progressiveUploadingResponse(result), 201);
       }
-      return context.json(await uploadingResponse(storageGrantIssuer, grantContext, result), 201);
+      return context.json(await uploadingResponse(storageGrantIssuer, grantContext, result, credentials), 201);
     } catch (error) { return jsonError(context, error); }
   });
 
@@ -290,8 +369,9 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const input = chunkUploadGrantSchema.parse(await context.req.json());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      const credentials = resolveStorageCredentials(grantContext, ctx.masterKey);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, credentials);
       const upload = await store.pendingFileUpload({ ...scope, uploadID: context.req.param("uploadID") });
       const geometry = progressiveChunkGeometry(upload, input.index);
       const grant = await storageGrantIssuer.issue({
@@ -303,6 +383,7 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         contentType: upload.item.contentType,
         contentLength: geometry.length,
         expiresAt: new Date(now().getTime() + 15 * 60 * 1_000).toISOString(),
+        ...(credentials ? { credentials } : {}),
       });
       return context.json({
         uploadID: upload.id,
@@ -325,13 +406,13 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const index = chunkIndexParamSchema.parse(context.req.param("chunkIndex"));
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      const credentials = resolveStorageCredentials(grantContext, ctx.masterKey);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, credentials);
       const uploadID = context.req.param("uploadID");
       const requestFingerprint = mutationFingerprint("complete-chunk", input.deviceID, `${uploadID}/${index}`, input);
       const replay = await store.completedChunkUpload({ ...scope, idempotencyKey: input.idempotencyKey, requestFingerprint });
       if (replay) {
-        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
         await notifyCommittedRevision(scope, replay.revision, input.deviceID);
         return context.json(chunkCommitResponse(replay));
       }
@@ -343,6 +424,7 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         endpointURL: grantContext.appConfig.endpointURL,
         objectKey: geometry.key,
         expectedSizeBytes: geometry.length,
+        ...(credentials ? { credentials } : {}),
       });
       const result = await store.completeChunkUpload({
         ...scope,
@@ -351,7 +433,6 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         idempotencyKey: input.idempotencyKey,
         requestFingerprint,
       });
-      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
       await notifyCommittedRevision(scope, result.revision, input.deviceID);
       return context.json(chunkCommitResponse(result));
     } catch (error) { return jsonError(context, error); }
@@ -365,12 +446,12 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const input = finalizeFileUploadSchema.parse(await context.req.json());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      const credentials = resolveStorageCredentials(grantContext, ctx.masterKey);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, credentials);
       const requestFingerprint = mutationFingerprint("finalize-upload", input.deviceID, context.req.param("uploadID"), input);
       const replay = await store.finalizedFileUpload({ ...scope, idempotencyKey: input.idempotencyKey, requestFingerprint });
       if (replay) {
-        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
         await notifyCommittedRevision(scope, replay.revision, input.deviceID);
         return context.json(replay);
       }
@@ -383,6 +464,7 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         endpointURL: grantContext.appConfig.endpointURL,
         objectKey: upload.objectKey,
         expectedSizeBytes: upload.expectedSizeBytes,
+        ...(credentials ? { credentials } : {}),
       });
       const result = await store.finalizeFileUpload({
         ...scope,
@@ -392,7 +474,6 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         identity,
         requestFingerprint,
       });
-      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
       await notifyCommittedRevision(scope, result.revision, input.deviceID);
       return context.json(result);
     } catch (error) { return jsonError(context, error); }
@@ -406,14 +487,13 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const input = updateFileSpaceItemSchema.parse(await context.req.json());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
       await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, resolveStorageCredentials(grantContext, ctx.masterKey));
       const result = await store.updateFileSpaceItem({
         ...scope, ...input, itemID: context.req.param("itemID"), modifiedAt: now().toISOString(),
         requestFingerprint: mutationFingerprint("update-item", input.deviceID, context.req.param("itemID"), input),
       });
-      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
       await notifyCommittedRevision(scope, result.revision, input.deviceID);
       return context.json(result);
     } catch (error) { return jsonError(context, error); }
@@ -427,14 +507,13 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const input = deleteFileSpaceItemSchema.parse(await context.req.json());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
       await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, resolveStorageCredentials(grantContext, ctx.masterKey));
       const result = await store.deleteFileSpaceItem({
         ...scope, ...input, itemID: context.req.param("itemID"),
         requestFingerprint: mutationFingerprint("delete-item", input.deviceID, context.req.param("itemID"), input),
       });
-      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
       await notifyCommittedRevision(scope, result.revision, input.deviceID);
       return context.json(result);
     } catch (error) { return jsonError(context, error); }
@@ -448,14 +527,13 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const input = restoreFileSpaceItemSchema.parse(await context.req.json());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
       await store.assertItemWrite({ ...scope, itemID: context.req.param("itemID") });
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, resolveStorageCredentials(grantContext, ctx.masterKey));
       const result = await store.restoreFileSpaceItem({
         ...scope, ...input, itemID: context.req.param("itemID"),
         requestFingerprint: mutationFingerprint("restore-item", input.deviceID, context.req.param("itemID"), input),
       });
-      await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
       await notifyCommittedRevision(scope, result.revision, input.deviceID);
       return context.json(result);
     } catch (error) { return jsonError(context, error); }
@@ -489,9 +567,8 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const query = fileSpaceChangesQuerySchema.parse(context.req.query());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      const imported = await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const imported = await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, resolveStorageCredentials(grantContext, ctx.masterKey));
       if (imported) {
-        await publishControlManifest(fileSpaceObjectStore, store, grantContext, scope);
         const snapshot = await store.fileSpaceSnapshot(scope);
         await notifyCommittedRevision(scope, snapshot.revision);
       }
@@ -506,7 +583,7 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       const query = fileSpaceEventsQuerySchema.parse(context.req.query());
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, resolveStorageCredentials(grantContext, ctx.masterKey));
       const subscription = fileSpaceEvents.subscribe(scope.fileSpaceID);
       return streamSSE(context, async (stream) => {
         let lastRevision = query.after;
@@ -561,9 +638,10 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
       if (input.request.requestingDeviceID !== input.deviceID) return context.json({ error: "requesting device does not match", code: "invalid_request" }, 400);
       const scope = fileSpaceScope(context, token, now(), config.storage, "read");
       const grantContext = await store.storageGrantContext(scope);
-      if (grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
+      if (grantContext.principalKind !== "access_key" && grantContext.appConfig.deviceID !== input.deviceID) return context.text("device not authorized", 403);
       if (!grantContext.appConfig.bucket || !grantContext.appConfig.region || !grantContext.appConfig.priorityKey) throw new Error("priority storage is not configured");
-      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope);
+      const credentials = resolveStorageCredentials(grantContext, ctx.masterKey);
+      await bootstrapFileSpace(fileSpaceObjectStore, store, grantContext, scope, credentials);
       const snapshot = await store.fileSpaceSnapshot(scope);
       validatePriorityRequest(snapshot.items, input.request);
       const requestFingerprint = mutationFingerprint("publish-priority", input.deviceID, scope.fileSpaceID, input);
@@ -574,6 +652,7 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
             bucket: grantContext.appConfig.bucket, region: grantContext.appConfig.region,
             endpointURL: grantContext.appConfig.endpointURL, objectKey: grantContext.appConfig.priorityKey,
             requests: claim.requests,
+            ...(credentials ? { credentials } : {}),
           });
         } catch (error) {
           await store.releasePriorityPublication({ ...scope, idempotencyKey: input.idempotencyKey, requestFingerprint });

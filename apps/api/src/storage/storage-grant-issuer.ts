@@ -1,4 +1,5 @@
 import type { StorageGrantOperation, StorageGrantResponse } from "../contracts/storage.js";
+import type { ObjectStoreCredentials } from "./object-store-client.js";
 
 export type StorageGrantIssueInput = {
   operation: StorageGrantOperation;
@@ -11,6 +12,7 @@ export type StorageGrantIssueInput = {
   contentType?: string;
   contentLength?: number;
   expiresAt: string;
+  credentials?: ObjectStoreCredentials;
 };
 
 export type StorageGrantIssuer = {

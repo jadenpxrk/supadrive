@@ -13,6 +13,16 @@ export type ApiConfig = {
   openAI?: OpenAIConfig;
   storage: StorageConfig;
   fileProviderPush: FileProviderPushConfig;
+  masterKeyBase64?: string;
+  kms?: KmsConfig;
+};
+
+export type KmsConfig = {
+  region?: string;
+  accessKeyID?: string;
+  secretAccessKey?: string;
+  sessionToken?: string;
+  endpointURL?: string;
 };
 
 export type EmailConfig = {
@@ -37,6 +47,7 @@ export type StorageConfig = {
   prefix: string;
   accessKeyID?: string;
   secretAccessKey?: string;
+  sessionToken?: string;
 };
 
 export type FileProviderPushConfig = {
@@ -77,6 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       prefix: env.SUPADRIVE_STORAGE_PREFIX ?? "tenants",
       accessKeyID: env.SUPADRIVE_STORAGE_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID,
       secretAccessKey: env.SUPADRIVE_STORAGE_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY,
+      sessionToken: env.SUPADRIVE_STORAGE_SESSION_TOKEN ?? (env.SUPADRIVE_STORAGE_ACCESS_KEY_ID ? undefined : env.AWS_SESSION_TOKEN),
     },
     fileProviderPush: {
       keyID: env.SUPADRIVE_APNS_KEY_ID,
@@ -85,6 +97,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
         ? Buffer.from(env.SUPADRIVE_APNS_PRIVATE_KEY_BASE64, "base64").toString("utf8")
         : undefined,
       bundleID: env.SUPADRIVE_IOS_BUNDLE_ID ?? "app.supadrive.mobile",
+    },
+    masterKeyBase64: env.SUPADRIVE_MASTER_KEY_BASE64,
+    kms: {
+      region: env.SUPADRIVE_KMS_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION,
+      accessKeyID: env.SUPADRIVE_KMS_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: env.SUPADRIVE_KMS_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY,
+      sessionToken: env.SUPADRIVE_KMS_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN,
+      endpointURL: env.SUPADRIVE_KMS_ENDPOINT_URL,
     },
   };
   validateConfig(config);

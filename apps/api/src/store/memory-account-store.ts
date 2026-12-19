@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 
+import type { AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
 import type {
   CreateFileSpaceResponse,
   CreateTeamResponse,
+  EncryptionMode,
   FileSpaceAccess,
   GrantedFileSpaceAccess,
   LoginResponse,
@@ -13,13 +15,16 @@ import type {
   User,
 } from "../contracts/account.js";
 import { fileSpaceDeletionDelayDays, fileSpaceDeletionPhrase } from "../contracts/account.js";
+import { generateAccessKeySecret, isAccessKeyToken } from "../services/access-key.js";
 import {
   buildAppConfig,
   joinPrefix,
   type AccountStore,
+  type FileSpaceEncryptionRecord,
   type LoginCode,
   type SessionRecord,
   type StorageDefaults,
+  type TeamStorageConfigRecord,
 } from "./account-store.js";
 import {
   includedStorageBytes,
@@ -212,6 +217,10 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     token: string;
     now: Date;
     storage: StorageDefaults;
+    caseSensitive?: boolean;
+    encryptionMode?: EncryptionMode;
+    kmsKeyArn?: string;
+    wrappedDek?: string;
   }): Promise<CreateFileSpaceResponse> {
     const session = this.state.sessions.get(input.token);
     if (!session || Date.parse(session.expiresAt) <= input.now.getTime()) {
@@ -230,17 +239,24 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     const existing = [...this.state.fileSpaces.values()].find((candidate) =>
       candidate.workspaceID === workspace.id && candidate.name.trim().toLowerCase() === normalizedName,
     );
+    const encryptionMode = input.encryptionMode ?? "none";
     const fileSpace = existing ?? {
       id: prefixedID("filespace"),
       teamID: team.id,
       workspaceID: workspace.id,
       name: input.name,
+      caseSensitive: input.caseSensitive ?? false,
+      encryptionMode,
+      kmsKeyArn: input.kmsKeyArn ?? null,
+      dekVersion: 1,
       createdBy: user.id,
       createdAt: new Date().toISOString(),
     };
     this.state.fileSpaces.set(fileSpace.id, fileSpace);
     if (!existing) {
+      this.state.fileSpaceWrappedDeks.set(fileSpace.id, encryptionMode === "managed_kms" ? (input.wrappedDek ?? null) : null);
       this.grantWriteToTeamMembers(fileSpace.id, team.id, fileSpace.createdAt);
+      this.ensureMainBranch(fileSpace.id, user.id, fileSpace.createdAt);
     }
     return {
       fileSpace,
@@ -250,7 +266,7 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
         workspace,
         fileSpace,
         deviceID: input.deviceID,
-        storage: input.storage,
+        storage: this.state.storageByTeam.get(team.id) ?? input.storage,
       }),
     };
   }
@@ -335,6 +351,22 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
             now,
           });
         }
+        for (const version of this.fileVersions) {
+          if (version.fileSpaceID !== fileSpaceID) continue;
+          const references = [
+            ...(version.objectKey ? [{ objectKey: version.objectKey, objectVersionID: version.objectVersionID }] : []),
+            ...(version.chunks ?? []).flatMap((chunk) => typeof chunk.key === "string" ? [{ objectKey: chunk.key }] : []),
+          ];
+          for (const reference of references) this.enqueueGarbageCandidate({
+            fileSpaceID,
+            teamID: garbageStorage.teamID,
+            storage: garbageStorage.storage,
+            storagePrefix: garbageStorage.storagePrefix,
+            ...reference,
+            reason: "filespace_deleted",
+            now,
+          });
+        }
         for (const upload of this.fileSpaceUploads.values()) {
           if (upload.fileSpaceID !== fileSpaceID) continue;
           for (const objectKey of pendingUploadObjectKeys(upload)) {
@@ -400,6 +432,23 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
       if (key.startsWith(`${fileSpaceID}:`)) {
         this.pushTokensBySpaceDevice.delete(key);
       }
+    }
+    for (const [keyID, accessKey] of this.state.accessKeys) {
+      if (accessKey.fileSpaceID === fileSpaceID) {
+        this.state.accessKeys.delete(keyID);
+      }
+    }
+    for (const key of this.blobs.keys()) {
+      if (key.startsWith(`${fileSpaceID}\0`)) this.blobs.delete(key);
+    }
+    for (const key of this.branches.keys()) {
+      if (key.startsWith(`${fileSpaceID}\0`)) this.branches.delete(key);
+    }
+    for (const key of this.branchTombstones.keys()) {
+      if (key.startsWith(`${fileSpaceID}\0`)) this.branchTombstones.delete(key);
+    }
+    for (let i = this.fileVersions.length - 1; i >= 0; i -= 1) {
+      if (this.fileVersions[i]!.fileSpaceID === fileSpaceID) this.fileVersions.splice(i, 1);
     }
   }
 
@@ -696,5 +745,240 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
       return;
     }
     this.upsertGrant(input.fileSpaceID, input.teamID, input.userID, input.access, input.now.toISOString());
+  }
+
+  async createAccessKey(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    name: string;
+    access: GrantedFileSpaceAccess;
+    branchID?: string;
+    expiresAt: string | null;
+    token: string;
+    now: Date;
+  }): Promise<CreatedAccessKey> {
+    const session = this.requireLiveSession(input.token, input.now);
+    const workspace = this.state.workspaces.get(input.workspaceID);
+    const fileSpace = this.state.fileSpaces.get(input.fileSpaceID);
+    if (!this.isTeamMember(input.teamID, session.userID)) {
+      throw new Error("team not found");
+    }
+    if (!workspace || !fileSpace || workspace.teamID !== input.teamID || fileSpace.workspaceID !== workspace.id) {
+      throw new Error("filespace not found");
+    }
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    if (!this.canAccessFileSpace(session.userID, fileSpace.id, "write")) {
+      throw new Error("forbidden");
+    }
+    const { secret, keyPrefix, keyHash } = generateAccessKeySecret();
+    const record = {
+      id: prefixedID("key"),
+      teamID: input.teamID,
+      workspaceID: input.workspaceID,
+      fileSpaceID: input.fileSpaceID,
+      branchID: input.branchID ?? null,
+      name: input.name,
+      keyPrefix,
+      keyHash,
+      access: input.access,
+      createdBy: session.userID,
+      createdAt: input.now.toISOString(),
+      expiresAt: input.expiresAt,
+      revokedAt: null,
+      lastUsedAt: null,
+    };
+    this.state.accessKeys.set(record.id, record);
+    const { keyHash: _keyHash, ...summary } = record;
+    return { ...summary, secret };
+  }
+
+  async listAccessKeys(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+  }): Promise<AccessKeySummary[]> {
+    const session = this.requireLiveSession(input.token, input.now);
+    const workspace = this.state.workspaces.get(input.workspaceID);
+    const fileSpace = this.state.fileSpaces.get(input.fileSpaceID);
+    if (!this.isTeamMember(input.teamID, session.userID)) {
+      throw new Error("team not found");
+    }
+    if (!workspace || !fileSpace || workspace.teamID !== input.teamID || fileSpace.workspaceID !== workspace.id) {
+      throw new Error("filespace not found");
+    }
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    if (!this.canAccessFileSpace(session.userID, fileSpace.id, "read")) {
+      throw new Error("filespace not found");
+    }
+    return [...this.state.accessKeys.values()]
+      .filter((key) =>
+        key.teamID === input.teamID
+        && key.workspaceID === input.workspaceID
+        && key.fileSpaceID === input.fileSpaceID)
+      .sort((left, right) =>
+        Date.parse(right.createdAt) - Date.parse(left.createdAt)
+        || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+      .map(({ keyHash: _keyHash, ...summary }) => summary);
+  }
+
+  async revokeAccessKey(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    keyID: string;
+    token: string;
+    now: Date;
+  }): Promise<void> {
+    const session = this.requireLiveSession(input.token, input.now);
+    const workspace = this.state.workspaces.get(input.workspaceID);
+    const fileSpace = this.state.fileSpaces.get(input.fileSpaceID);
+    if (!this.isTeamMember(input.teamID, session.userID)) {
+      throw new Error("team not found");
+    }
+    if (!workspace || !fileSpace || workspace.teamID !== input.teamID || fileSpace.workspaceID !== workspace.id) {
+      throw new Error("filespace not found");
+    }
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    if (!this.canAccessFileSpace(session.userID, fileSpace.id, "write")) {
+      throw new Error("forbidden");
+    }
+    const key = this.state.accessKeys.get(input.keyID);
+    if (!key || key.teamID !== input.teamID || key.workspaceID !== input.workspaceID || key.fileSpaceID !== input.fileSpaceID) {
+      throw new Error("access key not found");
+    }
+    if (!key.revokedAt) {
+      key.revokedAt = input.now.toISOString();
+    }
+  }
+
+  async fileSpaceEncryption(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<FileSpaceEncryptionRecord> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    return {
+      fileSpaceID: context.fileSpace.id,
+      encryptionMode: context.fileSpace.encryptionMode ?? "none",
+      kmsKeyArn: context.fileSpace.kmsKeyArn ?? null,
+      wrappedDek: this.state.fileSpaceWrappedDeks.get(context.fileSpace.id) ?? null,
+      dekVersion: context.fileSpace.dekVersion ?? 1,
+    };
+  }
+
+  private requireTeamOwnerSession(teamID: string, token: string, now: Date): void {
+    if (isAccessKeyToken(token)) {
+      throw new Error("forbidden: access keys cannot manage storage configuration");
+    }
+    const session = this.requireLiveSession(token, now);
+    const role = this.teamRole(teamID, session.userID);
+    if (!role) {
+      throw new Error("team not found");
+    }
+    if (!canManageTeam(role)) {
+      throw new Error("forbidden");
+    }
+  }
+
+  async teamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<TeamStorageConfigRecord> {
+    this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    const storage = this.state.storageByTeam.get(input.teamID) ?? input.storage;
+    const auth = this.state.storageAuthByTeam.get(input.teamID);
+    return {
+      teamID: input.teamID,
+      bucket: storage.bucket,
+      region: storage.region,
+      ...(storage.endpointURL ? { endpointURL: storage.endpointURL } : {}),
+      prefix: storage.prefix,
+      isCustom: auth?.isCustom ?? false,
+      ...(auth?.accessKeyIDEnc ? { accessKeyIDEnc: auth.accessKeyIDEnc } : {}),
+      ...(auth?.secretAccessKeyEnc ? { secretAccessKeyEnc: auth.secretAccessKeyEnc } : {}),
+      ...(auth?.iamRoleArn ? { iamRoleArn: auth.iamRoleArn } : {}),
+      ...(auth?.kmsKeyArn ? { kmsKeyArn: auth.kmsKeyArn } : {}),
+      ...(auth?.updatedAt ? { updatedAt: auth.updatedAt } : {}),
+    };
+  }
+
+  async setTeamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    bucket: string;
+    region: string;
+    endpointURL?: string;
+    prefix: string;
+    accessKeyIDEnc?: string;
+    secretAccessKeyEnc?: string;
+    iamRoleArn?: string;
+    kmsKeyArn?: string;
+  }): Promise<TeamStorageConfigRecord> {
+    this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    const updatedAt = input.now.toISOString();
+    this.state.storageByTeam.set(input.teamID, {
+      bucket: input.bucket,
+      region: input.region,
+      ...(input.endpointURL ? { endpointURL: input.endpointURL } : {}),
+      prefix: input.prefix,
+    });
+    const auth = {
+      isCustom: true,
+      ...(input.accessKeyIDEnc ? { accessKeyIDEnc: input.accessKeyIDEnc } : {}),
+      ...(input.secretAccessKeyEnc ? { secretAccessKeyEnc: input.secretAccessKeyEnc } : {}),
+      ...(input.iamRoleArn ? { iamRoleArn: input.iamRoleArn } : {}),
+      ...(input.kmsKeyArn ? { kmsKeyArn: input.kmsKeyArn } : {}),
+      updatedAt,
+    };
+    this.state.storageAuthByTeam.set(input.teamID, auth);
+    return {
+      teamID: input.teamID,
+      bucket: input.bucket,
+      region: input.region,
+      ...(input.endpointURL ? { endpointURL: input.endpointURL } : {}),
+      prefix: input.prefix,
+      ...auth,
+    };
+  }
+
+  async deleteTeamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<TeamStorageConfigRecord> {
+    this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    const updatedAt = input.now.toISOString();
+    this.state.storageByTeam.set(input.teamID, {
+      bucket: input.storage.bucket,
+      region: input.storage.region,
+      ...(input.storage.endpointURL ? { endpointURL: input.storage.endpointURL } : {}),
+      prefix: input.storage.prefix,
+    });
+    this.state.storageAuthByTeam.set(input.teamID, { isCustom: false, updatedAt });
+    return {
+      teamID: input.teamID,
+      bucket: input.storage.bucket,
+      region: input.storage.region,
+      ...(input.storage.endpointURL ? { endpointURL: input.storage.endpointURL } : {}),
+      prefix: input.storage.prefix,
+      isCustom: false,
+      updatedAt,
+    };
   }
 }

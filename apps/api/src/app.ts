@@ -8,10 +8,15 @@ import { createEmailSender, type EmailSender } from "./email/email-sender.js";
 import type { ReadinessCheck, SupadriveRouteContext } from "./routes/app-context.js";
 import { registerAuthRoutes } from "./routes/auth-routes.js";
 import { registerAISearchRoutes } from "./routes/ai-search-routes.js";
+import { registerBranchRoutes } from "./routes/branch-routes.js";
 import { registerFileSpaceRoutes } from "./routes/file-space-routes.js";
+import { registerFilesApiRoutes } from "./routes/files-api-routes.js";
+import { registerKeyRoutes } from "./routes/key-routes.js";
+import { registerStorageRoutes, type StorageBucketValidator } from "./routes/storage-routes.js";
 import { registerThumbnailRoutes } from "./routes/thumbnail-routes.js";
 import { registerTeamRoutes } from "./routes/team-routes.js";
 import { RequestRateLimiter, type RateLimiter } from "./security/rate-limiter.js";
+import { createKeyWrapper, deriveMasterKey, type KeyWrapper } from "./services/envelope-crypto.js";
 import { FileSpaceEventBroker } from "./services/file-space-events.js";
 import { createFileProviderPushSender, type FileProviderPushSender } from "./services/file-provider-push.js";
 import { OpenAIAISearchService, type AISearchService } from "./services/ai-search.js";
@@ -35,6 +40,8 @@ export type AppDependencies = {
   fileSpaceEvents?: FileSpaceEventBroker;
   fileProviderPushSender?: FileProviderPushSender;
   aiSearchService?: AISearchService;
+  keyWrapper?: KeyWrapper;
+  storageBucketValidator?: StorageBucketValidator;
 };
 
 export function createApp(deps: AppDependencies = {}): Hono {
@@ -54,6 +61,9 @@ export function createApp(deps: AppDependencies = {}): Hono {
     ?? (config.openAI?.apiKey && config.openAI.model
       ? new OpenAIAISearchService(config.openAI.apiKey, config.openAI.model)
       : undefined);
+  const masterKey = deriveMasterKey(config);
+  const keyWrapper = deps.keyWrapper ?? createKeyWrapper(config);
+  const storageBucketValidator = deps.storageBucketValidator;
   const app = new Hono();
 
   const notifyCommittedRevision: SupadriveRouteContext["notifyCommittedRevision"] = async (
@@ -61,7 +71,12 @@ export function createApp(deps: AppDependencies = {}): Hono {
     revision,
     originDeviceID,
   ) => {
-    fileSpaceEvents.publish({ fileSpaceID: scope.fileSpaceID, revision, emittedAt: now().toISOString() });
+    fileSpaceEvents.publish({
+      fileSpaceID: scope.fileSpaceID,
+      revision,
+      ...(scope.branchID ? { branchID: scope.branchID } : {}),
+      emittedAt: now().toISOString(),
+    });
     try {
       const tokens = await store.fileProviderPushTokens(scope);
       const results = await Promise.allSettled(tokens
@@ -88,6 +103,9 @@ export function createApp(deps: AppDependencies = {}): Hono {
     fileSpaceEvents,
     fileProviderPushSender,
     aiSearchService,
+    keyWrapper,
+    masterKey,
+    storageBucketValidator,
     notifyCommittedRevision,
     loginCodeAddressLimit: { limit: 10, windowMs: 60 * 60 * 1_000 },
     loginCodeEmailLimit: { limit: 5, windowMs: 15 * 60 * 1_000 },
@@ -115,7 +133,11 @@ export function createApp(deps: AppDependencies = {}): Hono {
 
   registerAuthRoutes(app, ctx);
   registerTeamRoutes(app, ctx);
+  registerStorageRoutes(app, ctx);
   registerFileSpaceRoutes(app, ctx);
+  registerKeyRoutes(app, ctx);
+  registerBranchRoutes(app, ctx);
+  registerFilesApiRoutes(app, ctx);
   registerAISearchRoutes(app, ctx);
   registerThumbnailRoutes(app, ctx);
   app.notFound((context) => context.text("not found", 404));

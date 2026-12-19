@@ -1,6 +1,6 @@
 import { createApp } from "./app.js";
 import type { ApiConfig } from "./config.js";
-import type { FileSpaceObjectStore, PutControlManifestInput, VerifyUploadedObjectInput } from "./storage/file-space-object-store.js";
+import type { FileSpaceObjectStore, ObjectIdentity, PutControlManifestInput, PutObjectInput, VerifyUploadedObjectInput } from "./storage/file-space-object-store.js";
 import { storageGrantMethod } from "./storage/storage-grant-issuer.js";
 import type { FileProviderPushSender } from "./services/file-provider-push.js";
 import type { AISearchService } from "./services/ai-search.js";
@@ -27,6 +27,11 @@ export class FakeFileSpaceObjectStore implements FileSpaceObjectStore {
   readonly objects = new Map<string, Uint8Array>();
   readonly thumbnails = new Map<string, Uint8Array>();
   async getObject(input: { objectKey: string }): Promise<Uint8Array | null> { return this.objects.get(input.objectKey) ?? null; }
+  async putObject(input: PutObjectInput): Promise<ObjectIdentity> {
+    this.objects.set(input.objectKey, new Uint8Array(input.body));
+    this.uploadedSizes.set(input.objectKey, input.body.byteLength);
+    return { etag: `etag-${input.body.byteLength}`, versionID: `ver-${this.objects.size}` };
+  }
   async getThumbnail(input: { objectKey: string }): Promise<Uint8Array | null> { return this.thumbnails.get(input.objectKey) ?? null; }
   async putThumbnail(input: { objectKey: string; body: Uint8Array }): Promise<void> { this.thumbnails.set(input.objectKey, input.body); }
   readonly deleted: Array<{ objectKey: string; versionID?: string }> = [];

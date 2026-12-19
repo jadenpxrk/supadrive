@@ -1,7 +1,9 @@
+import type { AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
 import type {
   AppConfig,
   CreateFileSpaceResponse,
   CreateTeamResponse,
+  EncryptionMode,
   FileSpace,
   FileSpaceAccess,
   GrantedFileSpaceAccess,
@@ -59,7 +61,44 @@ export type AccountStore = FileSpaceStore & {
     token: string;
     now: Date;
     storage: StorageDefaults;
+    caseSensitive?: boolean;
+    encryptionMode?: EncryptionMode;
+    kmsKeyArn?: string;
+    wrappedDek?: string;
   }): Promise<CreateFileSpaceResponse>;
+  fileSpaceEncryption(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<FileSpaceEncryptionRecord>;
+  teamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<TeamStorageConfigRecord>;
+  setTeamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    bucket: string;
+    region: string;
+    endpointURL?: string;
+    prefix: string;
+    accessKeyIDEnc?: string;
+    secretAccessKeyEnc?: string;
+    iamRoleArn?: string;
+    kmsKeyArn?: string;
+  }): Promise<TeamStorageConfigRecord>;
+  deleteTeamStorageConfig(input: {
+    teamID: string;
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<TeamStorageConfigRecord>;
   deleteFileSpace(input: {
     teamID: string;
     workspaceID: string;
@@ -94,7 +133,39 @@ export type AccountStore = FileSpaceStore & {
     now: Date;
     storage: StorageDefaults;
     minAccess?: "read" | "write";
+    branchID?: string;
   }): Promise<StorageGrantContext>;
+  createAccessKey(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    name: string;
+    access: GrantedFileSpaceAccess;
+    branchID?: string;
+    expiresAt: string | null;
+    token: string;
+    now: Date;
+  }): Promise<CreatedAccessKey>;
+  listAccessKeys(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    token: string;
+    now: Date;
+  }): Promise<AccessKeySummary[]>;
+  revokeAccessKey(input: {
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    keyID: string;
+    token: string;
+    now: Date;
+  }): Promise<void>;
+  resolveAccessKey(input: {
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<ResolvedAccessKey>;
   teamDirectory(input: { teamID: string; token: string; now: Date }): Promise<TeamDirectory>;
   createInvite(input: {
     teamID: string;
@@ -183,6 +254,27 @@ export type StorageDefaults = {
   prefix: string;
 };
 
+export type TeamStorageAuth = {
+  isCustom: boolean;
+  accessKeyIDEnc?: string;
+  secretAccessKeyEnc?: string;
+  iamRoleArn?: string;
+  kmsKeyArn?: string;
+};
+
+export type TeamStorageConfigRecord = StorageDefaults & TeamStorageAuth & {
+  teamID: string;
+  updatedAt?: string;
+};
+
+export type FileSpaceEncryptionRecord = {
+  fileSpaceID: string;
+  encryptionMode: EncryptionMode;
+  kmsKeyArn: string | null;
+  wrappedDek: string | null;
+  dekVersion: number;
+};
+
 export type StoredTeamMembership = {
   teamID: string;
   userID: string;
@@ -210,6 +302,31 @@ export type StoredFileSpaceGrant = {
   createdAt: string;
 };
 
+export type StoredAccessKey = AccessKeySummary & {
+  keyHash: string;
+};
+
+export type ResolvedAccessKey = {
+  id: string;
+  teamID: string;
+  workspaceID: string;
+  fileSpaceID: string;
+  branchID: string | null;
+  name: string;
+  access: GrantedFileSpaceAccess;
+  createdBy: string;
+  expiresAt: string | null;
+  caseSensitive: boolean;
+  storage: {
+    bucket: string;
+    region: string;
+    endpointURL?: string;
+    objectPrefix: string;
+    controlKey: string;
+    priorityKey: string;
+  };
+};
+
 export type StoreState = {
   users: Map<string, User>;
   usersByEmail: Map<string, string>;
@@ -222,7 +339,10 @@ export type StoreState = {
   folderGrants: StoredFolderGrant[];
   workspaces: Map<string, Workspace>;
   fileSpaces: Map<string, FileSpace>;
+  fileSpaceWrappedDeks: Map<string, string | null>;
   storageByTeam: Map<string, StorageDefaults>;
+  storageAuthByTeam: Map<string, TeamStorageAuth & { updatedAt?: string }>;
+  accessKeys: Map<string, StoredAccessKey>;
 };
 
 export type StorageGrantContext = {
@@ -231,7 +351,12 @@ export type StorageGrantContext = {
   workspace: Workspace;
   fileSpace: FileSpace;
   appConfig: AppConfig;
+  storageAuth?: TeamStorageAuth;
   fullSpaceAccess: boolean;
+  principalKind: "session" | "access_key";
+  accessKeyID?: string;
+  accessKeyAccess?: GrantedFileSpaceAccess;
+  accessKeyBranchID?: string;
 };
 
 export type AppConfigInput = {

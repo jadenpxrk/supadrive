@@ -145,8 +145,8 @@ realDatabase("Postgres garbage collection", () => {
     const objectKey = `${storage.prefix}/${account.team.id}/${account.workspace.id}/${fileSpaceID}/objects/restored`;
     await database.query(`
       INSERT INTO supadrive_file_space_items (
-        id, file_space_id, kind, name, version, modified_at, object_key, object_version_id, deleted_at, chunks
-      ) VALUES ($1, $2, 'file', 'restored.txt', 1, $3, $4, 'version-1', $5, '[]')
+        id, file_space_id, kind, name, name_key, version, modified_at, object_key, object_version_id, deleted_at, chunks
+      ) VALUES ($1, $2, 'file', 'restored.txt', 'restored.txt', 1, $3, $4, 'version-1', $5, '[]')
     `, [itemID, fileSpaceID, "2026-08-13T11:59:00.000Z", objectKey, "2026-08-13T12:00:00.000Z"]);
     const scope = {
       teamID: account.team.id,

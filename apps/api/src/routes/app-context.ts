@@ -6,10 +6,12 @@ import type { EmailSender } from "../email/email-sender.js";
 import type { FileProviderPushSender } from "../services/file-provider-push.js";
 import type { FileSpaceEventBroker } from "../services/file-space-events.js";
 import type { AISearchService } from "../services/ai-search.js";
+import type { KeyWrapper } from "../services/envelope-crypto.js";
 import type { RateLimiter, RateLimitPolicy } from "../security/rate-limiter.js";
 import type { AccountStore } from "../store/account-store.js";
 import type { FileSpaceObjectStore } from "../storage/file-space-object-store.js";
 import type { StorageGrantIssuer } from "../storage/storage-grant-issuer.js";
+import type { StorageBucketValidator } from "./storage-routes.js";
 import { fileSpaceScope } from "./app-helpers.js";
 
 export type ReadinessCheck = {
@@ -29,8 +31,11 @@ export type SupadriveRouteContext = {
   fileSpaceEvents: FileSpaceEventBroker;
   fileProviderPushSender: FileProviderPushSender;
   aiSearchService?: AISearchService;
+  keyWrapper: KeyWrapper;
+  masterKey: Buffer | null;
+  storageBucketValidator?: StorageBucketValidator;
   notifyCommittedRevision: (
-    scope: ReturnType<typeof fileSpaceScope>,
+    scope: ReturnType<typeof fileSpaceScope> & { branchID?: string },
     revision: number,
     originDeviceID?: string,
   ) => Promise<void>;

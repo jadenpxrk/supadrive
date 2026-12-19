@@ -1,17 +1,28 @@
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 
 import type { FileSpaceAccess } from "../contracts/account.js";
+import type { BranchSummary, FileVersionEntry, LandBranchResult } from "../contracts/branches.js";
+import { branchSlugSchema } from "../contracts/branches.js";
 import type {
   FileSpaceChange,
   FileSpaceItem,
   LegacyControlManifest,
 } from "../contracts/files.js";
 import type { Queryable } from "../db/postgres.js";
-import { type ResolvedFileSpaceItemLink, type StorageDefaults } from "./account-store.js";
+import { joinPrefix, type ResolvedFileSpaceItemLink, type StorageDefaults } from "./account-store.js";
+import {
+  branchAncestorChain,
+  computeLandPlan,
+  isItemNeededByActiveChildBranches,
+  itemFromVersion,
+} from "./branch-logic.js";
 import * as itemMutations from "./file-space-item-mutations.js";
 import {
+  BranchConflictError,
+  DEFAULT_BRANCH_ID,
   type CommittedItemMutation,
   type FileSpaceGarbageCandidate,
+  type FileSpaceItemPage,
   type FileSpaceScopeInput,
   type FileSpaceSnapshot,
   pendingUploadObjectKeys,
@@ -21,15 +32,30 @@ import { importLegacyItems } from "./memory-legacy-items.js";
 import { postgresItemMutationHost } from "./postgres-item-mutation-host.js";
 import { accessSatisfies, canManageTeam } from "./workspace-membership.js";
 import {
+  activeBranchesForSpace,
   currentRevision,
+  decrementVersionBlobRefs,
+  effectiveItemsForBranch,
+  ensureMainBranch,
+  fileSpaceItemColumns,
   fileSpaceItemFromRow,
+  fileVersionColumns,
+  fileVersionFromRow,
+  insertChange,
   insertFileSpaceItem,
   insertIdempotency,
+  insertTombstone,
   iso,
+  prefixedID,
   readIdempotency,
   recordGarbageCandidates,
+  registerVersion,
   requireItem,
+  setBranchHead,
+  sweepOrphanedVersions,
+  updateStoredItem,
   type FileSpaceItemRow,
+  type FileVersionRow,
 } from "./postgres-account-rows.js";
 import { PostgresFileSpaceUploads } from "./postgres-file-space-uploads.js";
 
@@ -202,6 +228,18 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       || (item.chunks ?? []).some((chunk) => chunk.key === objectKey))) {
       return true;
     }
+    const versions = (await client.query<{ object_key: string | null; chunks: Array<Record<string, unknown>> | null }>(`
+      SELECT object_key, chunks FROM supadrive_file_versions
+      WHERE file_space_id = $1
+    `, [fileSpaceID])).rows;
+    if (versions.some((v) => v.object_key === objectKey
+      || (v.chunks ?? []).some((chunk) => chunk.key === objectKey))) {
+      return true;
+    }
+    const blob = (await client.query<{ ref_count: number | string }>(`
+      SELECT ref_count FROM supadrive_blobs WHERE file_space_id = $1 AND object_key = $2
+    `, [fileSpaceID, objectKey])).rows[0];
+    if (blob && Number(blob.ref_count) > 0) return true;
     const uploads = (await client.query<{ upload: PendingFileUpload }>(`
       SELECT upload FROM supadrive_file_space_uploads WHERE file_space_id = $1
     `, [fileSpaceID])).rows;
@@ -209,7 +247,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
   }
 
   async bootstrapFileSpace(input: FileSpaceScopeInput & { manifest: LegacyControlManifest | null }): Promise<boolean> {
-    await this.storageGrantContext(input);
+    const context = await this.storageGrantContext(input);
     return await this.database.transaction(async (client) => {
       const state = (await client.query<{ revision: number | string; bootstrapped: boolean }>(`
         SELECT revision, bootstrapped FROM supadrive_file_space_revisions
@@ -218,12 +256,16 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       if (state?.bootstrapped) return false;
       const items = input.manifest ? importLegacyItems(input.fileSpaceID, input.manifest, () => {}) : [];
       for (const item of items) {
-        await insertFileSpaceItem(client, item);
+        await insertFileSpaceItem(client, item, Boolean(context.fileSpace.caseSensitive));
+        await registerVersion(client, item, 0, input.now);
       }
+      const nextRev = input.manifest?.revision ?? 0;
       await client.query(`
         UPDATE supadrive_file_space_revisions SET revision = $2, bootstrapped = true
         WHERE file_space_id = $1
-      `, [input.fileSpaceID, input.manifest?.revision ?? 0]);
+      `, [input.fileSpaceID, nextRev]);
+      await ensureMainBranch(client, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
+      await setBranchHead(client, input.fileSpaceID, DEFAULT_BRANCH_ID, nextRev);
       return true;
     });
   }
@@ -266,39 +308,79 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
 
   async assertItemWrite(input: FileSpaceScopeInput & { itemID: string | null }): Promise<void> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.itemID);
+    await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
   }
 
   async updateFileSpaceItem(input: FileSpaceScopeInput & {
     itemID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string;
-    name?: string; parentItemID?: string | null; modifiedAt: string;
+    name?: string; mode?: number; parentItemID?: string | null; modifiedAt: string;
   }): Promise<CommittedItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.itemID);
-    if (input.parentItemID !== undefined) {
-      await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.parentItemID);
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
+    if (context.principalKind === "access_key") {
+      if (context.accessKeyAccess !== "write") throw new Error("forbidden");
+    } else {
+      await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
+      if (input.parentItemID !== undefined) {
+        await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.parentItemID);
+      }
     }
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
-      itemMutations.updateFileSpaceItem(postgresItemMutationHost(client, { ...input, storage }), input),
+      itemMutations.updateFileSpaceItem(
+        postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
+        { ...input, ...(branchID ? { branchID } : {}) },
+      ),
+    );
+  }
+
+  async renameFileSpaceItem(input: FileSpaceScopeInput & {
+    itemID: string; targetParentItemID: string | null; targetName: string; replace: boolean;
+    idempotencyKey: string; modifiedAt: string; requestFingerprint: string;
+  }): Promise<CommittedItemMutation> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
+    if (context.principalKind === "access_key") {
+      if (context.accessKeyAccess !== "write") throw new Error("forbidden");
+    } else {
+      await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
+      await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.targetParentItemID);
+    }
+    const storage = await this.storageForTeam(input.teamID, input.storage);
+    return await this.database.transaction(async (client) =>
+      itemMutations.renameFileSpaceItem(
+        postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
+        { ...input, ...(branchID ? { branchID } : {}) },
+      ),
     );
   }
 
   async deleteFileSpaceItem(input: FileSpaceScopeInput & { itemID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string }): Promise<{ status: "committed"; itemID: string; revision: number }> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.itemID);
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
+    if (context.principalKind === "access_key") {
+      if (context.accessKeyAccess !== "write") throw new Error("forbidden");
+    } else {
+      await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
+    }
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
-      itemMutations.deleteFileSpaceItem(postgresItemMutationHost(client, { ...input, storage }), input),
+      itemMutations.deleteFileSpaceItem(
+        postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
+        { ...input, ...(branchID ? { branchID } : {}) },
+      ),
     );
   }
 
   async restoreFileSpaceItem(input: FileSpaceScopeInput & { itemID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string }): Promise<CommittedItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    await this.requireItemWrite(context.user.id, input.teamID, input.fileSpaceID, input.itemID);
+    await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
-      itemMutations.restoreFileSpaceItem(postgresItemMutationHost(client, { ...input, storage }), input),
+      itemMutations.restoreFileSpaceItem(postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }), input),
     );
   }
 
@@ -306,9 +388,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     await this.storageGrantContext(input);
     const revision = await currentRevision(this.database, input.fileSpaceID);
     const items = (await this.database.query<FileSpaceItemRow>(`
-      SELECT id, file_space_id, parent_item_id, kind, name, version,
-        size_bytes, content_type, modified_at, object_key, object_etag, object_version_id, chunk_size_bytes, source, workspace,
-        bucket, region, endpoint, tags, upload_status, chunks, deleted_at
+      SELECT ${fileSpaceItemColumns}
       FROM supadrive_file_space_items
       WHERE file_space_id = $1 AND deleted_at IS NOT NULL
       ORDER BY deleted_at DESC, id
@@ -321,9 +401,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) => {
       const trashed = (await client.query<FileSpaceItemRow>(`
-        SELECT id, file_space_id, parent_item_id, kind, name, version, size_bytes,
-          content_type, modified_at, object_key, object_etag, object_version_id, chunk_size_bytes, source, workspace, bucket, region,
-          endpoint, tags, upload_status, chunks
+        SELECT ${fileSpaceItemColumns}
         FROM supadrive_file_space_items WHERE file_space_id = $1 AND deleted_at IS NOT NULL
       `, [input.fileSpaceID])).rows.map(fileSpaceItemFromRow);
       // Children before parents: parent_item_id has no ON DELETE CASCADE.
@@ -351,7 +429,51 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         `, [item.id, input.fileSpaceID]);
         if (result.rows[0]) deleted.push(item);
       }
+      const storagePrefix = joinPrefix(storage.prefix, input.teamID, input.workspaceID, input.fileSpaceID);
+      const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
+      const deleteRows = (await client.query<{ item_id: string; revision: number | string }>(`
+        SELECT item_id, revision FROM supadrive_file_space_changes
+        WHERE file_space_id = $1 AND operation = 'delete'
+      `, [input.fileSpaceID])).rows;
+      const deleteMaxByItem = new Map<string, number>();
+      for (const row of deleteRows) {
+        const rev = Number(row.revision);
+        const prev = deleteMaxByItem.get(row.item_id);
+        if (prev === undefined || rev > prev) deleteMaxByItem.set(row.item_id, rev);
+      }
+      const deletedIDs = new Set(deleted.map((item) => item.id));
+      const allVersions = (await client.query<FileVersionRow>(`
+        SELECT ${fileVersionColumns} FROM supadrive_file_versions WHERE file_space_id = $1
+      `, [input.fileSpaceID])).rows.map(fileVersionFromRow);
+      const minRevByItem = new Map<string, number>();
+      for (const v of allVersions) {
+        const prev = minRevByItem.get(v.itemID);
+        if (prev === undefined || v.revision < prev) minRevByItem.set(v.itemID, v.revision);
+      }
+      const versionsToRemove = allVersions.filter((v) => {
+        if (!deletedIDs.has(v.itemID)) return false;
+        return !isItemNeededByActiveChildBranches({
+          branches: activeBranches,
+          itemBranchID: v.branchID,
+          itemMinRevision: minRevByItem.get(v.itemID) ?? v.revision,
+          itemDeleteRevision: deleteMaxByItem.get(v.itemID) ?? null,
+        });
+      });
+      await decrementVersionBlobRefs(client, {
+        fileSpaceID: input.fileSpaceID,
+        teamID: input.teamID,
+        storagePrefix,
+        versionsToRemove,
+        reason: "deleted",
+        now: input.now,
+        storage,
+      });
+      const remainingVersionItemIDs = new Set(
+        allVersions.filter((v) => !versionsToRemove.some((r) => r.id === v.id)).map((v) => v.itemID),
+      );
+      const removedVersionItemIDs = new Set(versionsToRemove.map((v) => v.itemID));
       for (const item of deleted) {
+        if (remainingVersionItemIDs.has(item.id) || removedVersionItemIDs.has(item.id)) continue;
         await recordGarbageCandidates(client, input.fileSpaceID, item, "deleted", input.now, storage, input.teamID);
       }
       return { removed: deleted.length };
@@ -394,26 +516,573 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     `, [input.fileSpaceID])).rows.map((row) => ({ deviceID: row.device_id, token: row.token, environment: row.environment }));
   }
 
-  async fileSpaceSnapshot(input: FileSpaceScopeInput & { systemView?: boolean }): Promise<FileSpaceSnapshot> {
+  async fileSpaceSnapshot(input: FileSpaceScopeInput & { systemView?: boolean; branchID?: string }): Promise<FileSpaceSnapshot> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
     const snapshot = await this.database.transaction(async (client) => {
       const revision = Number((await client.query<{ revision: number | string }>(`
         SELECT revision FROM supadrive_file_space_revisions WHERE file_space_id = $1 FOR SHARE
       `, [input.fileSpaceID])).rows[0]?.revision ?? 0);
+      if (branchID !== DEFAULT_BRANCH_ID) {
+        const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
+        if (activeBranches.has(branchID)) {
+          const items = await effectiveItemsForBranch(client, input.fileSpaceID, branchID);
+          return { revision, items };
+        }
+      }
       const items = (await client.query<FileSpaceItemRow>(`
-        SELECT id, file_space_id, parent_item_id, kind, name, version,
-        size_bytes, content_type, modified_at, object_key, object_etag, object_version_id, chunk_size_bytes, source, workspace,
-          bucket, region, endpoint, tags, upload_status, chunks
+        SELECT ${fileSpaceItemColumns}
         FROM supadrive_file_space_items
-        WHERE file_space_id = $1 AND deleted_at IS NULL
+        WHERE file_space_id = $1 AND branch_id = $2 AND deleted_at IS NULL
         ORDER BY id
-      `, [input.fileSpaceID])).rows.map(fileSpaceItemFromRow);
+      `, [input.fileSpaceID, branchID])).rows.map(fileSpaceItemFromRow);
       return { revision, items };
     });
-    if (input.systemView) {
+    if (input.systemView || context.fullSpaceAccess) {
       return snapshot;
     }
     return { ...snapshot, items: await this.visibleItemsFor(context.user.id, input.teamID, input.fileSpaceID, snapshot.items) };
+  }
+
+  async listFileSpaceItems(input: FileSpaceScopeInput & {
+    branchID?: string;
+    parentItemID?: string | null;
+    cursor?: string;
+    limit: number;
+  }): Promise<FileSpaceItemPage> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+    if (!context.fullSpaceAccess || branchID !== DEFAULT_BRANCH_ID) {
+      const snapshot = await this.fileSpaceSnapshot({ ...input, branchID });
+      const filtered = snapshot.items
+        .filter((item) => input.parentItemID === undefined || item.parentItemID === input.parentItemID)
+        .filter((item) => input.cursor === undefined || item.id > input.cursor);
+      const hasMore = filtered.length > input.limit;
+      const items = filtered.slice(0, input.limit);
+      return {
+        revision: snapshot.revision,
+        items,
+        nextCursor: hasMore && items.length > 0 ? items[items.length - 1]!.id : null,
+      };
+    }
+    return await this.database.transaction(async (client) => {
+      const revision = Number((await client.query<{ revision: number | string }>(`
+        SELECT revision FROM supadrive_file_space_revisions WHERE file_space_id = $1 FOR SHARE
+      `, [input.fileSpaceID])).rows[0]?.revision ?? 0);
+      const conditions = ["file_space_id = $1", "branch_id = $2", "deleted_at IS NULL"];
+      const params: unknown[] = [input.fileSpaceID, branchID];
+      if (input.parentItemID === null) {
+        conditions.push("parent_item_id IS NULL");
+      } else if (input.parentItemID !== undefined) {
+        params.push(input.parentItemID);
+        conditions.push(`parent_item_id = $${params.length}`);
+      }
+      if (input.cursor !== undefined) {
+        params.push(input.cursor);
+        conditions.push(`id > $${params.length}`);
+      }
+      params.push(input.limit + 1);
+      const rows = (await client.query<FileSpaceItemRow>(`
+        SELECT ${fileSpaceItemColumns}
+        FROM supadrive_file_space_items
+        WHERE ${conditions.join(" AND ")}
+        ORDER BY id ASC
+        LIMIT $${params.length}
+      `, params)).rows.map(fileSpaceItemFromRow);
+      const hasMore = rows.length > input.limit;
+      const items = rows.slice(0, input.limit);
+      return {
+        revision,
+        items,
+        nextCursor: hasMore && items.length > 0 ? items[items.length - 1]!.id : null,
+      };
+    });
+  }
+
+  async findAuthorizedObjectIdentity(input: FileSpaceScopeInput & { objectKey: string }): Promise<{ versionID?: string; etag?: string } | null> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const authorize = async (item: FileSpaceItem, direct: boolean): Promise<{ versionID?: string; etag?: string } | null> => {
+      if (context.accessKeyBranchID && (item.branchID ?? DEFAULT_BRANCH_ID) !== context.accessKeyBranchID) {
+        return null;
+      }
+      if (!context.fullSpaceAccess && !accessSatisfies(await this.effectiveAccessFor(context.user.id, input.teamID, input.fileSpaceID, item.id), "read")) {
+        return null;
+      }
+      return direct ? { versionID: item.objectVersionID, etag: item.objectETag } : {};
+    };
+    const directRows = (await this.database.query<FileSpaceItemRow>(`
+      SELECT ${fileSpaceItemColumns}
+      FROM supadrive_file_space_items
+      WHERE file_space_id = $1 AND object_key = $2 AND deleted_at IS NULL
+    `, [input.fileSpaceID, input.objectKey])).rows.map(fileSpaceItemFromRow);
+    for (const item of directRows) {
+      const authorized = await authorize(item, true);
+      if (authorized) return authorized;
+    }
+    const chunkBaseMatch = /^(.*)\.chunk-\d{6}$/.exec(input.objectKey);
+    if (chunkBaseMatch) {
+      const parentRows = (await this.database.query<FileSpaceItemRow>(`
+        SELECT ${fileSpaceItemColumns}
+        FROM supadrive_file_space_items
+        WHERE file_space_id = $1 AND object_key = $2 AND deleted_at IS NULL
+      `, [input.fileSpaceID, chunkBaseMatch[1]])).rows.map(fileSpaceItemFromRow);
+      for (const item of parentRows) {
+        if (!(item.chunks ?? []).some((chunk) => chunk.key === input.objectKey)) continue;
+        const authorized = await authorize(item, false);
+        if (authorized) return authorized;
+      }
+    }
+    const legacyChunkRows = (await this.database.query<FileSpaceItemRow>(`
+      SELECT ${fileSpaceItemColumns}
+      FROM supadrive_file_space_items
+      WHERE file_space_id = $1 AND chunks IS NOT NULL AND deleted_at IS NULL
+    `, [input.fileSpaceID])).rows.map(fileSpaceItemFromRow);
+    for (const item of legacyChunkRows) {
+      if (!(item.chunks ?? []).some((chunk) => chunk.key === input.objectKey)) continue;
+      const authorized = await authorize(item, false);
+      if (authorized) return authorized;
+    }
+    const activeBranches = await activeBranchesForSpace(this.database, input.fileSpaceID);
+    const versionRows = (await this.database.query<FileVersionRow>(`
+      SELECT ${fileVersionColumns}
+      FROM supadrive_file_versions
+      WHERE file_space_id = $1 AND object_key = $2
+    `, [input.fileSpaceID, input.objectKey])).rows.map(fileVersionFromRow);
+    for (const version of versionRows) {
+      if (!activeBranches.has(version.branchID)) continue;
+      const itemRow = (await this.database.query<{ deleted_at: Date | string | null }>(`
+        SELECT deleted_at FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
+      `, [version.itemID, input.fileSpaceID])).rows[0];
+      if ((!itemRow || itemRow.deleted_at) && !isItemNeededByActiveChildBranches({ branches: activeBranches, itemBranchID: version.branchID, itemDeleteRevision: null })) {
+        continue;
+      }
+      if (context.accessKeyBranchID && version.branchID !== context.accessKeyBranchID) {
+        const chain = branchAncestorChain(activeBranches, context.accessKeyBranchID);
+        if (!chain.some((b) => b.id === version.branchID)) continue;
+      }
+      if (!context.fullSpaceAccess && !accessSatisfies(await this.effectiveAccessFor(context.user.id, input.teamID, input.fileSpaceID, version.itemID), "read")) {
+        continue;
+      }
+      return { versionID: version.objectVersionID, etag: version.objectETag };
+    }
+    return null;
+  }
+
+  async findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string } | null> {
+    await this.storageGrantContext({ ...input, minAccess: "read" });
+    const row = (await this.database.query<{ object_key: string; size_bytes: number | string; content_sha256: string }>(`
+      SELECT object_key, size_bytes, content_sha256
+      FROM supadrive_blobs
+      WHERE file_space_id = $1 AND content_sha256 = $2 AND ref_count > 0
+      LIMIT 1
+    `, [input.fileSpaceID, input.contentSha256])).rows[0];
+    if (!row) return null;
+    return { objectKey: row.object_key, sizeBytes: Number(row.size_bytes), contentSha256: row.content_sha256 };
+  }
+
+  async createBranch(input: FileSpaceScopeInput & { name: string; fromBranchID?: string }): Promise<BranchSummary> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "write" });
+    if (context.principalKind === "access_key" && context.accessKeyBranchID) {
+      throw new Error("forbidden");
+    }
+    const name = branchSlugSchema.parse(input.name);
+    const parentBranchID = input.fromBranchID ?? DEFAULT_BRANCH_ID;
+    return await this.database.transaction(async (client) => {
+      await ensureMainBranch(client, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
+      const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
+      if (activeBranches.has(name)) {
+        throw new Error("branch already exists");
+      }
+      const parent = activeBranches.get(parentBranchID);
+      if (!parent) {
+        throw new Error("branch not found");
+      }
+      const rev = await currentRevision(client, input.fileSpaceID);
+      const baseRevision = Math.max(parent.headRevision, rev);
+      const createdAt = input.now.toISOString();
+      await client.query(`
+        INSERT INTO supadrive_branches (file_space_id, id, parent_branch_id, base_revision, head_revision, created_by, created_at, deleted_at)
+        VALUES ($1, $2, $3, $4, $4, $5, $6, NULL)
+        ON CONFLICT (file_space_id, id) DO UPDATE SET
+          parent_branch_id = EXCLUDED.parent_branch_id,
+          base_revision = EXCLUDED.base_revision,
+          head_revision = EXCLUDED.head_revision,
+          created_by = EXCLUDED.created_by,
+          created_at = EXCLUDED.created_at,
+          deleted_at = NULL
+      `, [input.fileSpaceID, name, parentBranchID, baseRevision, context.user.id, createdAt]);
+      return {
+        id: name,
+        parentBranchID,
+        baseRevision,
+        headRevision: baseRevision,
+        createdBy: context.user.id,
+        createdAt,
+      };
+    });
+  }
+
+  async listBranches(input: FileSpaceScopeInput): Promise<BranchSummary[]> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    await ensureMainBranch(this.database, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
+    const active = await activeBranchesForSpace(this.database, input.fileSpaceID);
+    return [...active.values()]
+      .sort((a, b) => (a.id === DEFAULT_BRANCH_ID ? -1 : b.id === DEFAULT_BRANCH_ID ? 1 : a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)));
+  }
+
+  async deleteBranch(input: FileSpaceScopeInput & { branchID: string }): Promise<void> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "write" });
+    if (context.principalKind === "access_key" && context.accessKeyBranchID && context.accessKeyBranchID !== input.branchID) {
+      throw new Error("forbidden");
+    }
+    if (input.branchID === DEFAULT_BRANCH_ID) {
+      throw new Error("cannot delete main branch");
+    }
+    const storage = await this.storageForTeam(input.teamID, input.storage);
+    const storagePrefix = joinPrefix(storage.prefix, input.teamID, input.workspaceID, input.fileSpaceID);
+    await this.database.transaction(async (client) => {
+      const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
+      if (!activeBranches.has(input.branchID)) {
+        throw new Error("branch not found");
+      }
+      for (const candidate of activeBranches.values()) {
+        if (candidate.parentBranchID === input.branchID) {
+          throw new Error("branch has active child branches");
+        }
+      }
+      await client.query(`
+        UPDATE supadrive_branches SET deleted_at = $3
+        WHERE file_space_id = $1 AND id = $2
+      `, [input.fileSpaceID, input.branchID, input.now.toISOString()]);
+      const branchItems = (await client.query<{ id: string; parent_item_id: string | null }>(`
+        SELECT id, parent_item_id FROM supadrive_file_space_items
+        WHERE file_space_id = $1 AND branch_id = $2
+      `, [input.fileSpaceID, input.branchID])).rows;
+      const branchItemIDs = new Set(branchItems.map((i) => i.id));
+      const parentMap = new Map(branchItems.map((i) => [i.id, i.parent_item_id]));
+      const depth = (id: string): number => {
+        let d = 0;
+        let p = parentMap.get(id) ?? null;
+        const seen = new Set<string>();
+        while (p && branchItemIDs.has(p) && !seen.has(p)) {
+          seen.add(p);
+          d += 1;
+          p = parentMap.get(p) ?? null;
+        }
+        return d;
+      };
+      const orderedIDs = [...branchItemIDs].sort((a, b) => depth(b) - depth(a));
+      for (const itemID of orderedIDs) {
+        await client.query(`DELETE FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2`, [itemID, input.fileSpaceID]);
+      }
+      await client.query(`
+        DELETE FROM supadrive_branch_tombstones WHERE file_space_id = $1 AND branch_id = $2
+      `, [input.fileSpaceID, input.branchID]);
+      const allVersions = (await client.query<FileVersionRow>(`
+        SELECT ${fileVersionColumns} FROM supadrive_file_versions WHERE file_space_id = $1
+      `, [input.fileSpaceID])).rows.map(fileVersionFromRow);
+      const versionsToRemove = allVersions.filter((v) => v.branchID === input.branchID || branchItemIDs.has(v.itemID));
+      await decrementVersionBlobRefs(client, {
+        fileSpaceID: input.fileSpaceID,
+        teamID: input.teamID,
+        storagePrefix,
+        versionsToRemove,
+        reason: "deleted",
+        now: input.now,
+        storage,
+      });
+      await sweepOrphanedVersions(client, {
+        fileSpaceID: input.fileSpaceID,
+        teamID: input.teamID,
+        storagePrefix,
+        reason: "deleted",
+        now: input.now,
+        storage,
+      });
+    });
+  }
+
+  async landBranch(input: FileSpaceScopeInput & {
+    sourceBranchID: string;
+    targetBranchID?: string;
+    strategy?: "fail" | "source_wins";
+  }): Promise<LandBranchResult> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "write" });
+    const caseSensitive = Boolean(context.fileSpace.caseSensitive);
+    return await this.database.transaction(async (client) => {
+      await ensureMainBranch(client, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
+      const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
+      const source = activeBranches.get(input.sourceBranchID);
+      if (!source) {
+        throw new Error("branch not found");
+      }
+      const targetBranchID = input.targetBranchID ?? source.parentBranchID;
+      if (!targetBranchID) {
+        throw new Error("cannot land main branch");
+      }
+      if (context.principalKind === "access_key" && context.accessKeyBranchID && context.accessKeyBranchID !== targetBranchID) {
+        throw new Error("forbidden");
+      }
+      const target = activeBranches.get(targetBranchID);
+      if (!target) {
+        throw new Error("branch not found");
+      }
+      const baseItems = await effectiveItemsForBranch(client, input.fileSpaceID, targetBranchID, source.baseRevision);
+      const targetItems = await effectiveItemsForBranch(client, input.fileSpaceID, targetBranchID);
+      const sourceOverlayItems = (await client.query<FileSpaceItemRow>(`
+        SELECT ${fileSpaceItemColumns}
+        FROM supadrive_file_space_items
+        WHERE file_space_id = $1 AND branch_id = $2 AND deleted_at IS NULL
+      `, [input.fileSpaceID, source.id])).rows.map(fileSpaceItemFromRow);
+      const tombstoneRows = (await client.query<{
+        file_space_id: string;
+        branch_id: string;
+        item_id: string;
+        deleted_at: Date | string;
+        revision: number | string;
+      }>(`
+        SELECT file_space_id, branch_id, item_id, deleted_at, revision
+        FROM supadrive_branch_tombstones
+        WHERE file_space_id = $1 AND branch_id = $2
+      `, [input.fileSpaceID, source.id])).rows;
+      const sourceTombstones = tombstoneRows.map((row) => ({
+        fileSpaceID: row.file_space_id,
+        branchID: row.branch_id,
+        itemID: row.item_id,
+        deletedAt: iso(row.deleted_at),
+        revision: Number(row.revision),
+      }));
+      const sourceEffectiveItems = await effectiveItemsForBranch(client, input.fileSpaceID, source.id);
+
+      const plan = computeLandPlan({
+        baseItems,
+        targetItems,
+        sourceOverlayItems,
+        sourceTombstones,
+        sourceEffectiveItems,
+        caseSensitive,
+        strategy: input.strategy ?? "fail",
+      });
+      if (plan.conflicts.length > 0) {
+        throw new BranchConflictError(plan.conflicts);
+      }
+
+      let revision = await currentRevision(client, input.fileSpaceID);
+      const initialRevision = revision;
+      const nowISO = input.now.toISOString();
+      const sourceToTargetID = new Map<string, string>();
+      const targetLogicalByID = new Map<string, string>();
+      for (const item of targetItems) {
+        targetLogicalByID.set(item.id, item.originItemID ?? item.id);
+      }
+      const sourceOriginByID = new Map(sourceOverlayItems.map((i) => [i.id, i.originItemID ?? null]));
+      let appliedCount = 0;
+
+      for (const { sourceItem, targetItem } of plan.updates) {
+        const colliding = plan.replacementsForSourceWins.get(sourceItem.id);
+        if (colliding && colliding.id !== targetItem.id) {
+          revision += 1;
+          await client.query(`UPDATE supadrive_file_space_items SET deleted_at = $2 WHERE id = $1`, [colliding.id, nowISO]);
+          await insertTombstone(client, input.fileSpaceID, targetBranchID, colliding.id, nowISO, revision);
+          await insertChange(client, input.fileSpaceID, { revision, operation: "delete", itemID: colliding.id });
+        }
+        const resolvedParent = sourceItem.parentItemID
+          ? (sourceToTargetID.get(sourceItem.parentItemID) ?? targetLogicalByID.get(sourceItem.parentItemID) ?? sourceItem.parentItemID)
+          : null;
+        const nextItem: FileSpaceItem = {
+          ...targetItem,
+          name: sourceItem.name,
+          parentItemID: resolvedParent,
+          kind: sourceItem.kind,
+          ...(sourceItem.mode === undefined ? {} : { mode: sourceItem.mode }),
+          ...(sourceItem.linkTarget === undefined ? {} : { linkTarget: sourceItem.linkTarget }),
+          ...(sourceItem.sizeBytes === undefined ? {} : { sizeBytes: sourceItem.sizeBytes }),
+          ...(sourceItem.contentType === undefined ? {} : { contentType: sourceItem.contentType }),
+          ...(sourceItem.objectKey === undefined ? {} : { objectKey: sourceItem.objectKey }),
+          ...(sourceItem.objectETag === undefined ? {} : { objectETag: sourceItem.objectETag }),
+          ...(sourceItem.objectVersionID === undefined ? {} : { objectVersionID: sourceItem.objectVersionID }),
+          ...(sourceItem.contentSha256 === undefined ? {} : { contentSha256: sourceItem.contentSha256 }),
+          ...(sourceItem.encrypted === undefined ? {} : { encrypted: sourceItem.encrypted }),
+          ...(sourceItem.encryptionIV === undefined ? {} : { encryptionIV: sourceItem.encryptionIV }),
+          ...(sourceItem.slabOffset === undefined ? {} : { slabOffset: sourceItem.slabOffset }),
+          ...(sourceItem.slabLength === undefined ? {} : { slabLength: sourceItem.slabLength }),
+          ...(sourceItem.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: sourceItem.chunkSizeBytes }),
+          ...(sourceItem.chunks === undefined ? {} : { chunks: sourceItem.chunks }),
+          version: targetItem.version + 1,
+          modifiedAt: nowISO,
+        };
+        if (sourceItem.slabOffset === undefined) {
+          delete nextItem.slabOffset;
+          delete nextItem.slabLength;
+        }
+        if (sourceItem.encrypted === undefined) delete nextItem.encrypted;
+        if (sourceItem.encryptionIV === undefined) delete nextItem.encryptionIV;
+        revision += 1;
+        await updateStoredItem(client, nextItem, caseSensitive);
+        await registerVersion(client, nextItem, revision, input.now);
+        await insertChange(client, input.fileSpaceID, { revision, operation: "upsert", itemID: nextItem.id, item: nextItem });
+        appliedCount += 1;
+      }
+
+      for (const sourceItem of plan.creates) {
+        const colliding = plan.replacementsForSourceWins.get(sourceItem.id);
+        if (colliding) {
+          revision += 1;
+          await client.query(`UPDATE supadrive_file_space_items SET deleted_at = $2 WHERE id = $1`, [colliding.id, nowISO]);
+          await insertTombstone(client, input.fileSpaceID, targetBranchID, colliding.id, nowISO, revision);
+          await insertChange(client, input.fileSpaceID, { revision, operation: "delete", itemID: colliding.id });
+        }
+        const newID = prefixedID("item");
+        sourceToTargetID.set(sourceItem.id, newID);
+        const resolvedParent = sourceItem.parentItemID
+          ? (sourceToTargetID.get(sourceItem.parentItemID) ?? sourceOriginByID.get(sourceItem.parentItemID) ?? sourceItem.parentItemID)
+          : null;
+        const created: FileSpaceItem = {
+          ...sourceItem,
+          id: newID,
+          branchID: targetBranchID,
+          parentItemID: resolvedParent,
+          version: 1,
+          modifiedAt: nowISO,
+        };
+        delete created.originItemID;
+        revision += 1;
+        await insertFileSpaceItem(client, created, caseSensitive);
+        await registerVersion(client, created, revision, input.now);
+        await insertChange(client, input.fileSpaceID, { revision, operation: "upsert", itemID: created.id, item: created });
+        await client.query(`
+          UPDATE supadrive_file_space_items SET origin_item_id = $2 WHERE id = $1 AND file_space_id = $3
+        `, [sourceItem.id, newID, input.fileSpaceID]);
+        appliedCount += 1;
+      }
+
+      for (const { targetItem } of plan.deletes) {
+        revision += 1;
+        await client.query(`UPDATE supadrive_file_space_items SET deleted_at = $2 WHERE id = $1`, [targetItem.id, nowISO]);
+        await insertTombstone(client, input.fileSpaceID, targetBranchID, targetItem.id, nowISO, revision);
+        await insertChange(client, input.fileSpaceID, { revision, operation: "delete", itemID: targetItem.id });
+        appliedCount += 1;
+      }
+
+      if (revision !== initialRevision) {
+        await client.query(`
+          UPDATE supadrive_file_space_revisions SET revision = $2 WHERE file_space_id = $1
+        `, [input.fileSpaceID, revision]);
+      }
+      await setBranchHead(client, input.fileSpaceID, targetBranchID, revision);
+      await client.query(`
+        UPDATE supadrive_branches
+        SET base_revision = $3, head_revision = GREATEST(head_revision, $3)
+        WHERE file_space_id = $1 AND id = $2
+      `, [input.fileSpaceID, source.id, revision]);
+
+      return {
+        landed: true,
+        revision,
+        appliedCount,
+        targetBranchID,
+        sourceBranchID: source.id,
+      };
+    });
+  }
+
+  async listFileVersions(input: FileSpaceScopeInput & {
+    branchID?: string;
+    itemID: string;
+    limit?: number;
+  }): Promise<FileVersionEntry[]> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+    const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
+    const activeBranches = await activeBranchesForSpace(this.database, input.fileSpaceID);
+    const chain = branchAncestorChain(activeBranches, branchID);
+
+    const lineageIDs = new Set<string>([input.itemID]);
+    let currentID: string | null = input.itemID;
+    const seen = new Set<string>();
+    while (currentID && !seen.has(currentID)) {
+      seen.add(currentID);
+      const row: { origin_item_id: string | null } | undefined = (await this.database.query<{ origin_item_id: string | null }>(`
+        SELECT origin_item_id FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
+      `, [currentID, input.fileSpaceID])).rows[0];
+      if (!row?.origin_item_id) break;
+      lineageIDs.add(row.origin_item_id);
+      currentID = row.origin_item_id;
+    }
+
+    const allVersions = (await this.database.query<FileVersionRow>(`
+      SELECT ${fileVersionColumns} FROM supadrive_file_versions WHERE file_space_id = $1
+    `, [input.fileSpaceID])).rows.map(fileVersionFromRow);
+
+    const matches: FileVersionEntry[] = [];
+    for (let i = 0; i < chain.length; i += 1) {
+      const branch = chain[i]!;
+      const isLeaf = i === chain.length - 1;
+      const cutoff = isLeaf ? undefined : chain[i + 1]!.baseRevision;
+      for (const v of allVersions) {
+        if (v.branchID !== branch.id || !lineageIDs.has(v.itemID)) continue;
+        if (cutoff !== undefined && v.revision > cutoff) continue;
+        matches.push(v);
+      }
+    }
+
+    return matches
+      .sort((a, b) => b.version - a.version || b.revision - a.revision)
+      .slice(0, limit);
+  }
+
+  async revertFileVersion(input: FileSpaceScopeInput & {
+    branchID?: string;
+    itemID: string;
+    targetVersion: number;
+  }): Promise<CommittedItemMutation> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "write" });
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+    const caseSensitive = Boolean(context.fileSpace.caseSensitive);
+    const versions = await this.listFileVersions({ ...input, branchID, limit: 500 });
+    const target = versions.find((v) => v.version === input.targetVersion);
+    if (!target) {
+      throw new Error("version not found");
+    }
+    return await this.database.transaction(async (client) => {
+      const effective = await effectiveItemsForBranch(client, input.fileSpaceID, branchID);
+      const current = effective.find((candidate) => candidate.id === input.itemID || candidate.originItemID === input.itemID);
+      if (!current) {
+        throw new Error("item not found");
+      }
+      const isCOW = (current.branchID ?? DEFAULT_BRANCH_ID) !== branchID;
+      const nextVersion = Math.max(current.version, ...versions.map((v) => v.version)) + 1;
+      const revision = (await currentRevision(client, input.fileSpaceID)) + 1;
+      const originItemID = isCOW ? (current.originItemID ?? current.id) : current.originItemID;
+      const nextItem: FileSpaceItem = {
+        ...itemFromVersion(target, originItemID),
+        id: isCOW ? prefixedID("item") : current.id,
+        branchID,
+        parentItemID: current.parentItemID,
+        name: current.name,
+        version: nextVersion,
+        modifiedAt: input.now.toISOString(),
+      };
+      await (isCOW ? insertFileSpaceItem(client, nextItem, caseSensitive) : updateStoredItem(client, nextItem, caseSensitive));
+      await client.query(`UPDATE supadrive_file_space_revisions SET revision = $2 WHERE file_space_id = $1`, [input.fileSpaceID, revision]);
+      await registerVersion(client, nextItem, revision, input.now);
+      await setBranchHead(client, input.fileSpaceID, branchID, revision);
+      await insertChange(client, input.fileSpaceID, { revision, operation: "upsert", itemID: nextItem.id, item: nextItem });
+      return { status: "committed", item: nextItem, revision };
+    });
+  }
+
+  async principalScopeHash(input: FileSpaceScopeInput): Promise<string> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    if (context.fullSpaceAccess) {
+      return "full";
+    }
+    const grants = [...(await this.folderGrantsFor(input.fileSpaceID, context.user.id)).entries()]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([folderID, access]) => `${folderID}:${access}`)
+      .join(",");
+    return createHash("sha256").update(`${context.user.id}|${grants}`).digest("hex").slice(0, 16);
   }
 
   async setFileSpaceItemGrant(input: {
