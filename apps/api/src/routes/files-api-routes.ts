@@ -628,44 +628,29 @@ async function executeBatchOperation(
   target: FilesTarget,
   operation: FilesBatchOperation,
 ): Promise<{ op: FilesBatchOperation["op"]; status: "committed"; revision: number; item?: FileSpaceItem; itemID?: string; deletedCount?: number }> {
-  switch (operation.op) {
-  case "mkdir": {
-    const result = await performMkdir(ctx, target, operation);
-    return { op: "mkdir", status: "committed", revision: result.revision, item: result.item };
-  }
-  case "symlink": {
-    const result = await performSymlink(ctx, target, operation);
-    return { op: "symlink", status: "committed", revision: result.revision, item: result.item };
-  }
-  case "rename": {
-    const result = await performRename(ctx, target, operation);
-    return { op: "rename", status: "committed", revision: result.revision, item: result.item };
-  }
-  case "delete": {
+  if (operation.op === "delete") {
     const result = await performDelete(ctx, target, operation);
     return { op: "delete", status: "committed", revision: result.revision, deletedCount: result.deletedCount, itemID: result.itemID };
   }
-  case "chmod": {
-    const result = await performChmod(ctx, target, operation);
-    return { op: "chmod", status: "committed", revision: result.revision, item: result.item };
-  }
-  case "put_inline": {
-    const bytes = new Uint8Array(Buffer.from(operation.contentBase64, "base64"));
-    const result = await commitInlineFile(ctx, target, {
+  let result: { revision: number; item: FileSpaceItem };
+  switch (operation.op) {
+  case "mkdir": result = await performMkdir(ctx, target, operation); break;
+  case "symlink": result = await performSymlink(ctx, target, operation); break;
+  case "rename": result = await performRename(ctx, target, operation); break;
+  case "chmod": result = await performChmod(ctx, target, operation); break;
+  case "put_slab_ref": result = await commitSlabRef(ctx, target, operation); break;
+  case "put_inline":
+    result = await commitInlineFile(ctx, target, {
       segments: parseSpacePath(operation.path),
-      bytes,
+      bytes: new Uint8Array(Buffer.from(operation.contentBase64, "base64")),
       contentType: operation.contentType,
       mkdirs: Boolean(operation.mkdirs),
       mode: operation.mode,
       nameKey: operation.nameKey,
     });
-    return { op: "put_inline", status: "committed", revision: result.revision, item: result.item };
+    break;
   }
-  case "put_slab_ref": {
-    const result = await commitSlabRef(ctx, target, operation);
-    return { op: "put_slab_ref", status: "committed", revision: result.revision, item: result.item };
-  }
-  }
+  return { op: operation.op, status: "committed", revision: result.revision, item: result.item };
 }
 
 export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): void {
@@ -790,14 +775,9 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const resolved = await resolveFilesTarget(context, ctx, "read", query.branch);
       if (resolved instanceof Response) return resolved;
       const segments = parseSpacePath(query.path);
-      const caseSensitive = Boolean(resolved.grantContext.fileSpace.caseSensitive);
       let parentItemID: string | null = null;
       if (segments.length > 0) {
-        const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
-        const item = resolvePathFromIndex(buildChildIndex(snapshot.items, caseSensitive), segments, caseSensitive);
-        if (!item) {
-          throw new Error("item not found");
-        }
+        const { item } = await resolvePathItem(ctx, resolved, query.path);
         if (item.kind !== "folder") {
           throw new Error("path is not a directory");
         }

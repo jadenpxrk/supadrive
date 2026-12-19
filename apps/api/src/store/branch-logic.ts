@@ -1,6 +1,6 @@
 import type { BranchConflict, BranchSummary, FileVersionEntry } from "../contracts/branches.js";
 import type { FileSpaceItem } from "../contracts/files.js";
-import { DEFAULT_BRANCH_ID, itemNameKey } from "./file-space-store.js";
+import { DEFAULT_BRANCH_ID } from "./file-space-store.js";
 
 export type BranchTombstone = {
   fileSpaceID: string;
@@ -392,24 +392,4 @@ export function isItemNeededByActiveChildBranches(input: {
     }
   }
   return false;
-}
-
-export function findParentFolderForPath(items: FileSpaceItem[], parentItemID: string | null): FileSpaceItem | null {
-  if (!parentItemID) return null;
-  return items.find((item) => item.id === parentItemID && item.kind === "folder") ?? null;
-}
-
-export function siblingExistsInItems(
-  items: FileSpaceItem[],
-  parentItemID: string | null,
-  name: string,
-  caseSensitive: boolean,
-  excludingIDs: Set<string>,
-): boolean {
-  const key = itemNameKey(name, caseSensitive);
-  return items.some((item) =>
-    item.parentItemID === parentItemID
-    && !excludingIDs.has(item.id)
-    && itemNameKey(item.name, caseSensitive) === key,
-  );
 }

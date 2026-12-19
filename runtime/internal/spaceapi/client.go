@@ -71,11 +71,7 @@ func New(cfg Config) (*Client, error) {
 }
 
 func (c *Client) KeyMe(ctx context.Context) (*AccessKeyMe, error) {
-	var out AccessKeyMe
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/keys/me", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[AccessKeyMe](c, ctx, http.MethodGet, "/v1/keys/me", nil, nil)
 }
 
 func (c *Client) Tree(ctx context.Context, path, branch, cursor string, limit int) (*TreeResponse, error) {
@@ -93,11 +89,7 @@ func (c *Client) Tree(ctx context.Context, path, branch, cursor string, limit in
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	var out TreeResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/files/tree", q, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[TreeResponse](c, ctx, http.MethodGet, "/v1/files/tree", q, nil)
 }
 
 func (c *Client) Stat(ctx context.Context, path, branch string) (*StatResponse, error) {
@@ -109,11 +101,7 @@ func (c *Client) Stat(ctx context.Context, path, branch string) (*StatResponse, 
 	if branch != "" {
 		q.Set("branch", branch)
 	}
-	var out StatResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/files/stat", q, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[StatResponse](c, ctx, http.MethodGet, "/v1/files/stat", q, nil)
 }
 
 func (c *Client) ContentURL(ctx context.Context, path, branch string) (*ContentURLResponse, error) {
@@ -200,32 +188,20 @@ func (c *Client) PutContent(ctx context.Context, path, branch string, body io.Re
 }
 
 func (c *Client) PrepareUpload(ctx context.Context, req PrepareUploadRequest) (*UploadGrant, error) {
-	var out UploadGrant
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/files/uploads/prepare", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[UploadGrant](c, ctx, http.MethodPost, "/v1/files/uploads/prepare", nil, req)
 }
 
 func (c *Client) PrepareSlab(ctx context.Context, sizeBytes int64, branch string) (*SlabGrant, error) {
-	var out SlabGrant
 	req := PrepareSlabRequest{
 		SizeBytes:   sizeBytes,
 		ContentType: "application/octet-stream",
 		Branch:      branch,
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/files/slabs/prepare", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[SlabGrant](c, ctx, http.MethodPost, "/v1/files/slabs/prepare", nil, req)
 }
 
 func (c *Client) EncryptionKey(ctx context.Context) (*EncryptionKeyInfo, error) {
-	var out EncryptionKeyInfo
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/files/encryption/key", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[EncryptionKeyInfo](c, ctx, http.MethodGet, "/v1/files/encryption/key", nil, nil)
 }
 
 func (c *Client) PutPresigned(ctx context.Context, grant *UploadGrant, reader io.Reader, size int64) error {
@@ -256,39 +232,19 @@ func (c *Client) PutPresigned(ctx context.Context, grant *UploadGrant, reader io
 }
 
 func (c *Client) FinalizeUpload(ctx context.Context, uploadID string, req FinalizeUploadRequest) (*CommitResult, error) {
-	var out CommitResult
-	path := "/v1/files/uploads/" + url.PathEscape(uploadID) + "/finalize"
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommitResult](c, ctx, http.MethodPost, "/v1/files/uploads/"+url.PathEscape(uploadID)+"/finalize", nil, req)
 }
 
 func (c *Client) Mkdir(ctx context.Context, path, branch string, parents bool, mode *uint32) (*CommitResult, error) {
-	var out CommitResult
-	req := MkdirRequest{Path: path, Parents: parents, Mode: mode, Branch: branch}
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/files/mkdir", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommitResult](c, ctx, http.MethodPost, "/v1/files/mkdir", nil, MkdirRequest{Path: path, Parents: parents, Mode: mode, Branch: branch})
 }
 
 func (c *Client) Symlink(ctx context.Context, path, target, branch string, parents bool, mode *uint32) (*CommitResult, error) {
-	var out CommitResult
-	req := SymlinkRequest{Path: path, Target: target, Parents: parents, Mode: mode, Branch: branch}
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/files/symlink", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommitResult](c, ctx, http.MethodPost, "/v1/files/symlink", nil, SymlinkRequest{Path: path, Target: target, Parents: parents, Mode: mode, Branch: branch})
 }
 
 func (c *Client) Rename(ctx context.Context, fromPath, toPath, branch string, replace bool) (*CommitResult, error) {
-	var out CommitResult
-	req := RenameRequest{FromPath: fromPath, ToPath: toPath, Replace: replace, Branch: branch}
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/files/rename", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommitResult](c, ctx, http.MethodPost, "/v1/files/rename", nil, RenameRequest{FromPath: fromPath, ToPath: toPath, Replace: replace, Branch: branch})
 }
 
 func (c *Client) Delete(ctx context.Context, path, branch string, recursive bool) (*DeleteResponse, error) {
@@ -298,54 +254,27 @@ func (c *Client) Delete(ctx context.Context, path, branch string, recursive bool
 		q.Set("branch", branch)
 	}
 	q.Set("recursive", strconv.FormatBool(recursive))
-	var out DeleteResponse
-	if err := c.doJSON(ctx, http.MethodDelete, "/v1/files", q, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[DeleteResponse](c, ctx, http.MethodDelete, "/v1/files", q, nil)
 }
 
 func (c *Client) Batch(ctx context.Context, branch string, ops []BatchOperation) (*BatchResponse, error) {
-	var out BatchResponse
-	req := BatchRequest{Branch: branch, Operations: ops}
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/files/batch", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[BatchResponse](c, ctx, http.MethodPost, "/v1/files/batch", nil, BatchRequest{Branch: branch, Operations: ops})
 }
 
 func (c *Client) ListBranches(ctx context.Context) (*ListBranchesResponse, error) {
-	var out ListBranchesResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/branches", nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[ListBranchesResponse](c, ctx, http.MethodGet, "/v1/branches", nil, nil)
 }
 
 func (c *Client) CreateBranch(ctx context.Context, req CreateBranchRequest) (*BranchSummary, error) {
-	var out BranchSummary
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/branches", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[BranchSummary](c, ctx, http.MethodPost, "/v1/branches", nil, req)
 }
 
 func (c *Client) LandBranch(ctx context.Context, branchID string, req LandBranchRequest) (*LandBranchResult, error) {
-	var out LandBranchResult
-	path := "/v1/branches/" + url.PathEscape(branchID) + "/land"
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[LandBranchResult](c, ctx, http.MethodPost, "/v1/branches/"+url.PathEscape(branchID)+"/land", nil, req)
 }
 
 func (c *Client) DeleteBranch(ctx context.Context, branchID string) (*DeleteBranchResponse, error) {
-	var out DeleteBranchResponse
-	path := "/v1/branches/" + url.PathEscape(branchID)
-	if err := c.doJSON(ctx, http.MethodDelete, path, nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[DeleteBranchResponse](c, ctx, http.MethodDelete, "/v1/branches/"+url.PathEscape(branchID), nil, nil)
 }
 
 func (c *Client) ListVersions(ctx context.Context, path, branch string, limit int) (*ListVersionsResponse, error) {
@@ -357,47 +286,23 @@ func (c *Client) ListVersions(ctx context.Context, path, branch string, limit in
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	var out ListVersionsResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/files/versions", q, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[ListVersionsResponse](c, ctx, http.MethodGet, "/v1/files/versions", q, nil)
 }
 
 func (c *Client) RevertVersion(ctx context.Context, path, branch string, version int) (*CommitResult, error) {
-	var out CommitResult
-	req := RevertVersionRequest{Path: path, Version: version, Branch: branch}
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/files/revert", nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CommitResult](c, ctx, http.MethodPost, "/v1/files/revert", nil, RevertVersionRequest{Path: path, Version: version, Branch: branch})
 }
 
 func (c *Client) ListKeys(ctx context.Context, teamID, workspaceID, fileSpaceID string) (*ListKeysResponse, error) {
-	var out ListKeysResponse
-	path := spacePathPrefix(teamID, workspaceID, fileSpaceID) + "/keys"
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[ListKeysResponse](c, ctx, http.MethodGet, spacePathPrefix(teamID, workspaceID, fileSpaceID)+"/keys", nil, nil)
 }
 
 func (c *Client) CreateKey(ctx context.Context, teamID, workspaceID, fileSpaceID string, req CreateKeyRequest) (*CreatedAccessKey, error) {
-	var out CreatedAccessKey
-	path := spacePathPrefix(teamID, workspaceID, fileSpaceID) + "/keys"
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[CreatedAccessKey](c, ctx, http.MethodPost, spacePathPrefix(teamID, workspaceID, fileSpaceID)+"/keys", nil, req)
 }
 
 func (c *Client) RevokeKey(ctx context.Context, teamID, workspaceID, fileSpaceID, keyID string) (*RevokeKeyResponse, error) {
-	var out RevokeKeyResponse
-	path := spacePathPrefix(teamID, workspaceID, fileSpaceID) + "/keys/" + url.PathEscape(keyID)
-	if err := c.doJSON(ctx, http.MethodDelete, path, nil, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[RevokeKeyResponse](c, ctx, http.MethodDelete, spacePathPrefix(teamID, workspaceID, fileSpaceID)+"/keys/"+url.PathEscape(keyID), nil, nil)
 }
 
 func (c *Client) Changes(ctx context.Context, teamID, workspaceID, fileSpaceID string, after int64, limit int) (*ChangesResponse, error) {
@@ -406,12 +311,7 @@ func (c *Client) Changes(ctx context.Context, teamID, workspaceID, fileSpaceID s
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	var out ChangesResponse
-	path := spacePathPrefix(teamID, workspaceID, fileSpaceID) + "/changes"
-	if err := c.doJSON(ctx, http.MethodGet, path, q, nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return doJSON[ChangesResponse](c, ctx, http.MethodGet, spacePathPrefix(teamID, workspaceID, fileSpaceID)+"/changes", q, nil)
 }
 
 func spacePathPrefix(teamID, workspaceID, fileSpaceID string) string {
@@ -420,23 +320,27 @@ func spacePathPrefix(teamID, workspaceID, fileSpaceID string) string {
 		"/file-spaces/" + url.PathEscape(fileSpaceID)
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, body any, out any) error {
+func doJSON[T any](c *Client, ctx context.Context, method, path string, query url.Values, body any) (*T, error) {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		reader = bytes.NewReader(buf)
 	}
 	req, err := c.newRequest(ctx, method, path, query, reader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return c.do(req, out)
+	var out T
+	if err := c.do(req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (c *Client) newRequest(ctx context.Context, method, path string, query url.Values, body io.Reader) (*http.Request, error) {

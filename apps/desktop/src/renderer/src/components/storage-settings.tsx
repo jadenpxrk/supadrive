@@ -75,10 +75,7 @@ export function StorageSettings() {
       ...(endpointURL.trim() ? { endpointURL: endpointURL.trim() } : {}),
       prefix: prefix.trim() || "tenants",
       ...(authMode === "keys"
-        ? {
-          ...(accessKeyID.trim() ? { accessKeyID: accessKeyID.trim() } : {}),
-          ...(secretAccessKey.trim() ? { secretAccessKey: secretAccessKey.trim() } : {}),
-        }
+        ? { accessKeyID: accessKeyID.trim(), secretAccessKey: secretAccessKey.trim() }
         : { iamRoleArn: iamRoleArn.trim() }),
       ...(kmsKeyArn.trim() ? { kmsKeyArn: kmsKeyArn.trim() } : {}),
     });
