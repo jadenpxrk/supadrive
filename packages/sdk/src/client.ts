@@ -5,26 +5,37 @@ import type {
   BatchOperationResult,
   BatchResult,
   BranchOption,
+  BranchConflictsResult,
   BranchSummary,
   CreateBranchInput,
+  CreateKeyInput,
+  CreatedAccessKey,
+  AccessKeySummary,
   DeleteOptions,
   DeleteResult,
   EncryptionKeyInfo,
   FetchLike,
+  FileEvent,
   FileLock,
   LandBranchOptions,
   LandBranchResult,
   ListVersionsOptions,
+  ListKeysOptions,
   ListVersionsResult,
   MkdirOptions,
   MutationResult,
+  PatchOptions,
+  ReadRangeResult,
+  RegionsResult,
   ReleaseLockInput,
   RenameOptions,
-  RevisionEvent,
+  RevokeKeyResult,
+  StatManyResult,
   StatResult,
   SubscribeEventsOptions,
   SupadriveClientOptions,
   SymlinkOptions,
+  SyncReceipt,
   TreeOptions,
   TreeResult,
   UploadLargeOptions,
@@ -107,6 +118,27 @@ export class SupadriveClient {
     return this.json("GET", "/v1/keys/me");
   }
 
+  createKey(input: CreateKeyInput): Promise<CreatedAccessKey> {
+    return this.json("POST", "/v1/keys", { json: input });
+  }
+
+  async listKeys(opts: ListKeysOptions = {}): Promise<AccessKeySummary[]> {
+    const result = await this.json<{ keys: AccessKeySummary[] }>("GET", "/v1/keys", { query: opts });
+    return result.keys;
+  }
+
+  revokeKey(keyID: string): Promise<RevokeKeyResult> {
+    return this.json("DELETE", `/v1/keys/${encodeURIComponent(keyID)}`);
+  }
+
+  listRegions(): Promise<RegionsResult> {
+    return this.json("GET", "/v1/regions");
+  }
+
+  statMany(paths: string[], opts: BranchOption = {}): Promise<StatManyResult> {
+    return this.json("POST", "/v1/files/stats", { json: { paths, branch: this.branch(opts) } });
+  }
+
   stat(path: string, opts: BranchOption = {}): Promise<StatResult> {
     return this.json("GET", "/v1/files/stat", { query: { path, branch: this.branch(opts) } });
   }
@@ -117,19 +149,32 @@ export class SupadriveClient {
     });
   }
 
-  async readBytes(path: string, opts: BranchOption = {}): Promise<Uint8Array> {
+  private async fetchContent(path: string, opts: BranchOption, range?: string): Promise<Response> {
+    const headers = range ? { range } : undefined;
     const response = await this.request("GET", "/v1/files/content", {
       query: { path, branch: this.branch(opts) },
+      ...(headers ? { headers } : {}),
       redirect: "manual",
     });
     const location = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
-    if (!location) {
-      return new Uint8Array(await response.arrayBuffer());
-    }
+    if (!location) return response;
     await response.body?.cancel();
-    const object = await this.fetchImpl(new URL(location, this.baseURL));
+    const object = await this.fetchImpl(new URL(location, this.baseURL), headers ? { headers } : undefined);
     if (!object.ok) throw await apiError(object);
-    return new Uint8Array(await object.arrayBuffer());
+    return object;
+  }
+
+  async readBytes(path: string, opts: BranchOption = {}): Promise<Uint8Array> {
+    return new Uint8Array(await (await this.fetchContent(path, opts)).arrayBuffer());
+  }
+
+  async readRange(path: string, start: number, end?: number, opts: BranchOption = {}): Promise<ReadRangeResult> {
+    const response = await this.fetchContent(path, opts, `bytes=${start}-${end ?? ""}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+    return match
+      ? { bytes, start: Number(match[1]), end: Number(match[2]), totalSize: Number(match[3]) }
+      : { bytes, start: 0, end: bytes.byteLength - 1, totalSize: bytes.byteLength };
   }
 
   async readText(path: string, opts: BranchOption = {}): Promise<string> {
@@ -138,10 +183,26 @@ export class SupadriveClient {
 
   writeBytes(path: string, data: Uint8Array, opts: WriteOptions = {}): Promise<MutationResult> {
     return this.json("PUT", "/v1/files/content", {
-      query: { path, branch: this.branch(opts), mkdirs: opts.mkdirs, mode: opts.mode },
+      query: { path, branch: this.branch(opts), mkdirs: opts.mkdirs, mode: opts.mode, overwrite: opts.overwrite },
       body: data,
       headers: { "content-type": opts.contentType ?? "application/octet-stream" },
     });
+  }
+
+  patchBytes(path: string, offset: number, data: Uint8Array, opts: PatchOptions = {}): Promise<MutationResult> {
+    return this.json("PUT", "/v1/files/content", {
+      query: { path, branch: this.branch(opts), offset },
+      body: data,
+      headers: { "content-type": opts.contentType ?? "application/octet-stream" },
+    });
+  }
+
+  link(targetPath: string, linkPath: string, opts: BranchOption = {}): Promise<MutationResult> {
+    return this.json("POST", "/v1/files/link", { json: { targetPath, linkPath, branch: this.branch(opts) } });
+  }
+
+  sync(opts: BranchOption = {}): Promise<SyncReceipt> {
+    return this.json("POST", "/v1/files/sync", { json: { branch: this.branch(opts) } });
   }
 
   writeText(path: string, text: string, opts: WriteOptions = {}): Promise<MutationResult> {
@@ -231,6 +292,10 @@ export class SupadriveClient {
     return this.json("POST", `/v1/branches/${encodeURIComponent(branchID)}/land`, { json: opts });
   }
 
+  branchConflicts(branchID: string, opts: { targetBranch?: string } = {}): Promise<BranchConflictsResult> {
+    return this.json("GET", `/v1/branches/${encodeURIComponent(branchID)}/conflicts`, { query: { targetBranch: opts.targetBranch } });
+  }
+
   deleteBranch(branchID: string): Promise<{ deleted: true; id: string }> {
     return this.json("DELETE", `/v1/branches/${encodeURIComponent(branchID)}`);
   }
@@ -270,7 +335,7 @@ export class SupadriveClient {
     return this.json("GET", "/v1/files/encryption/key", { query: { version: opts.version } });
   }
 
-  async *subscribeEvents(opts: SubscribeEventsOptions = {}): AsyncGenerator<RevisionEvent> {
+  async *subscribeEvents(opts: SubscribeEventsOptions = {}): AsyncGenerator<FileEvent> {
     const response = await this.request("GET", "/v1/files/events", {
       query: { after: opts.after, branch: this.branch(opts) },
       headers: { accept: "text/event-stream" },
@@ -290,8 +355,8 @@ export class SupadriveClient {
         while (boundary !== -1) {
           const frame = parseSSEFrame(buffer.slice(0, boundary));
           buffer = buffer.slice(boundary + 2);
-          if (frame && frame.event === "revision") {
-            yield JSON.parse(frame.data) as RevisionEvent;
+          if (frame && (frame.event === "revision" || frame.event === "key_revoked")) {
+            yield JSON.parse(frame.data) as FileEvent;
           }
           boundary = buffer.indexOf("\n\n");
         }

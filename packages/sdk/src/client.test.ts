@@ -392,9 +392,88 @@ describe("SupadriveClient", () => {
     await expect(consume()).rejects.toThrow();
   });
 
+  it("yields key revocation events alongside revisions", async () => {
+    route("GET", "/v1/files/events", (_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        "event: revision\ndata: {\"revision\":2}\n\n" +
+          "event: key_revoked\ndata: {\"type\":\"key_revoked\",\"fileSpaceID\":\"fs-1\",\"keyIDs\":[\"k-1\"],\"emittedAt\":\"2026-12-19T00:00:00.000Z\"}\n\n",
+      );
+    });
+    const events = [];
+    for await (const event of client().subscribeEvents()) events.push(event);
+    expect(events).toEqual([
+      { revision: 2 },
+      { type: "key_revoked", fileSpaceID: "fs-1", keyIDs: ["k-1"], emittedAt: "2026-12-19T00:00:00.000Z" },
+    ]);
+  });
+
   it("rejects the event stream on HTTP errors", async () => {
     route("GET", "/v1/files/events", (_request, response) => sendJSON(response, 403, { error: "forbidden", code: "forbidden" }));
     const iterator = client().subscribeEvents();
     await expect(iterator.next()).rejects.toMatchObject({ status: 403, code: "forbidden" });
+  });
+
+  it("reads byte ranges and patches at an offset", async () => {
+    route("GET", "/v1/files/content", (_request, response) => {
+      response.writeHead(206, { "content-range": "bytes 2-4/10", "content-type": "application/octet-stream" });
+      response.end(Buffer.from("cde"));
+    });
+    const range = await client().readRange("/a.txt", 2, 4);
+    expect(new TextDecoder().decode(range.bytes)).toBe("cde");
+    expect(range).toMatchObject({ start: 2, end: 4, totalSize: 10 });
+    expect(last().headers.range).toBe("bytes=2-4");
+
+    route("PUT", "/v1/files/content", (_request, response) => sendJSON(response, 200, { revision: 3, item: item("a.txt") }));
+    await client().patchBytes("/a.txt", 5, new Uint8Array([1, 2]));
+    expect(last().query).toEqual({ path: "/a.txt", offset: "5" });
+    expect([...last().body]).toEqual([1, 2]);
+
+    await client().writeText("/a.txt", "x", { overwrite: false });
+    expect(last().query).toMatchObject({ path: "/a.txt", overwrite: "false" });
+  });
+
+  it("stats many paths, syncs, and links", async () => {
+    route("POST", "/v1/files/stats", (_request, response) =>
+      sendJSON(response, 200, { revision: 1, branchID: "main", results: [{ path: "/a", status: 200, item: item("a") }, { path: "/b", status: 404, error: "resource not found" }] }));
+    const stats = await client({ branch: "main" }).statMany(["/a", "/b"]);
+    expect(stats.results.map((entry) => entry.status)).toEqual([200, 404]);
+    expect(jsonBody(last())).toEqual({ paths: ["/a", "/b"], branch: "main" });
+
+    route("POST", "/v1/files/sync", (_request, response) =>
+      sendJSON(response, 200, { synced: true, revision: 1, branchID: "main", syncedAt: "2026-12-19T00:00:00.000Z" }));
+    expect((await client().sync()).synced).toBe(true);
+
+    route("POST", "/v1/files/link", (_request, response) => sendJSON(response, 201, { revision: 2, item: { ...item("b"), nlink: 2 } }));
+    const linked = await client().link("/a", "/b");
+    expect(linked.item?.nlink).toBe(2);
+    expect(jsonBody(last())).toEqual({ targetPath: "/a", linkPath: "/b" });
+  });
+
+  it("previews branch conflicts and lists regions", async () => {
+    route("GET", "/v1/branches/feature/conflicts", (_request, response) =>
+      sendJSON(response, 200, { sourceBranchID: "feature", targetBranchID: "main", canLand: false, conflicts: [{ path: "/a", itemID: "i", reason: "modified" }], createCount: 0, updateCount: 1, deleteCount: 0 }));
+    const preview = await client().branchConflicts("feature", { targetBranch: "main" });
+    expect(preview.canLand).toBe(false);
+    expect(last().query).toEqual({ targetBranch: "main" });
+
+    route("GET", "/v1/regions", (_request, response) =>
+      sendJSON(response, 200, { regions: ["us-east-1"], multiZoneRegions: ["us-east-1"], highPerformanceRegions: [] }));
+    expect((await client().listRegions()).regions).toEqual(["us-east-1"]);
+  });
+
+  it("creates, lists, and revokes access keys", async () => {
+    const summary = { id: "k-2", teamID: "t", workspaceID: "w", fileSpaceID: "fs-1", branchID: null, name: "child", keyPrefix: "sd_k_ab", access: "read", ownerType: "user", parentKeyID: "k-1", createdBy: "u", createdAt: "2026-12-19T00:00:00.000Z", expiresAt: null, revokedAt: null, lastUsedAt: null };
+    route("POST", "/v1/keys", (_request, response) => sendJSON(response, 201, { ...summary, secret: "sd_k_child" }));
+    const created = await client().createKey({ name: "child", access: "read", fileSpaceID: "fs-1" });
+    expect(created.parentKeyID).toBe("k-1");
+    expect(jsonBody(last())).toEqual({ name: "child", access: "read", fileSpaceID: "fs-1" });
+
+    route("GET", "/v1/keys", (_request, response) => sendJSON(response, 200, { keys: [summary] }));
+    expect(await client().listKeys({ teamID: "t" })).toEqual([summary]);
+    expect(last().query).toEqual({ teamID: "t" });
+
+    route("DELETE", "/v1/keys/k-2", (_request, response) => sendJSON(response, 200, { revoked: true, id: "k-2", revokedIDs: ["k-2"] }));
+    expect((await client().revokeKey("k-2")).revokedIDs).toEqual(["k-2"]);
   });
 });
