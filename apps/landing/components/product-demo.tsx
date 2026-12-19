@@ -62,6 +62,7 @@ function installDemoAPI(currentFilespaceID: string) {
   const methods: Partial<SupadrivePreloadAPI> = {
     getWorkspaceDirectory: async () => workspaceDirectory,
     listSpaceDirectory: async () => directories[currentFilespaceID],
+    listBranches: async () => [],
     getSpaceThumbnail: async (path) => fileURLs[path] ?? null,
     openSupadriveFolder: async () => undefined,
     openSpaceFile: async () => undefined,

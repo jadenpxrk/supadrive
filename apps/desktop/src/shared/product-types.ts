@@ -21,10 +21,15 @@ export type ProductWorkspace = {
 export const spaceDeletionPhrase = "delete space";
 export const spaceDeletionDelayDays = 7;
 
+export type EncryptionMode = "none" | "managed_kms" | "client_e2ee";
+
 export type ProductFilespace = {
   id: string;
   workspaceId: string;
   name: string;
+  caseSensitive?: boolean;
+  encryptionMode?: EncryptionMode;
+  kmsKeyArn?: string | null;
   purgeAt?: string;
 };
 
@@ -108,6 +113,9 @@ export type CreateWorkspaceInput = {
 export type CreateFilespaceInput = {
   workspaceID: string;
   name: string;
+  caseSensitive?: boolean;
+  encryptionMode?: EncryptionMode;
+  kmsKeyArn?: string;
 };
 
 export type SelectFilespaceInput = {
@@ -221,4 +229,135 @@ export type SetSpaceItemGrantInput = {
 
 export type SpaceItemLink = {
   url: string;
+};
+
+export type AccessKeySummary = {
+  id: string;
+  teamID: string;
+  workspaceID: string;
+  fileSpaceID: string;
+  branchID: string | null;
+  name: string;
+  keyPrefix: string;
+  access: Exclude<WorkspaceAccess, "none">;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+};
+
+export type CreatedAccessKey = AccessKeySummary & {
+  secret: string;
+};
+
+export type CreateAccessKeyInput = {
+  filespaceID: string;
+  name: string;
+  access: Exclude<WorkspaceAccess, "none">;
+  branchID?: string;
+  expiresInSeconds?: number;
+};
+
+export type BranchSummary = {
+  id: string;
+  parentBranchID: string | null;
+  baseRevision: number;
+  headRevision: number;
+  createdBy: string | null;
+  createdAt: string;
+};
+
+export type BranchConflict = {
+  path: string;
+  itemID: string;
+  reason: string;
+};
+
+export type LandBranchStrategy = "fail" | "source_wins";
+
+export type LandBranchResult = {
+  landed: true;
+  revision: number;
+  appliedCount: number;
+  targetBranchID: string;
+  sourceBranchID: string;
+};
+
+export type CreateBranchInput = {
+  filespaceID: string;
+  name: string;
+  fromBranch?: string;
+};
+
+export type LandBranchInput = {
+  filespaceID: string;
+  branchID: string;
+  targetBranch?: string;
+  strategy?: LandBranchStrategy;
+};
+
+export type FileVersionEntry = {
+  id: string;
+  fileSpaceID: string;
+  branchID: string;
+  itemID: string;
+  version: number;
+  revision: number;
+  name: string;
+  kind: "file" | "folder" | "symlink";
+  sizeBytes?: number;
+  contentType?: string;
+  createdAt: string;
+};
+
+export type ListFileVersionsInput = {
+  filespaceID: string;
+  itemID: string;
+  branch?: string;
+  limit?: number;
+};
+
+export type FileVersionsResult = {
+  itemID: string;
+  branchID: string;
+  versions: FileVersionEntry[];
+};
+
+export type RevertFileVersionInput = {
+  filespaceID: string;
+  itemID: string;
+  version: number;
+  branch?: string;
+};
+
+export type RevertFileVersionResult = {
+  status: "committed";
+  revision: number;
+  itemID: string;
+  version?: number;
+};
+
+export type TeamStorageConfig = {
+  teamID: string;
+  isCustom: boolean;
+  bucket: string;
+  region: string;
+  endpointURL: string | null;
+  prefix: string;
+  iamRoleArn: string | null;
+  kmsKeyArn: string | null;
+  hasCredentials: boolean;
+  updatedAt: string | null;
+};
+
+export type UpdateTeamStorageInput = {
+  bucket: string;
+  region: string;
+  endpointURL?: string;
+  prefix?: string;
+  accessKeyID?: string;
+  secretAccessKey?: string;
+  iamRoleArn?: string;
+  kmsKeyArn?: string;
 };

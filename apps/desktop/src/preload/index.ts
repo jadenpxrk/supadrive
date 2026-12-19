@@ -1,14 +1,23 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 import type {
+  AccessKeySummary,
+  BranchSummary,
   SupadriveFolderStatus,
   CancelFilespaceDeletionInput,
+  CreateAccessKeyInput,
+  CreateBranchInput,
   CreateFilespaceInput,
+  CreatedAccessKey,
   CreateSpaceFolderInput,
   DeleteFilespaceInput,
   DeleteSpaceItemInput,
   CreateWorkspaceInput,
+  FileVersionsResult,
   InviteMemberInput,
+  LandBranchInput,
+  LandBranchResult,
+  ListFileVersionsInput,
   ListSpaceDirectoryInput,
   LoginCodeResult,
   PrepareSupadriveFolderInput,
@@ -17,6 +26,8 @@ import type {
   ProductFilespaceList,
   ProductSession,
   ProductWorkspace,
+  RevertFileVersionInput,
+  RevertFileVersionResult,
   SelectFilespaceInput,
   SetMemberAccessInput,
   SetSpaceItemGrantInput,
@@ -26,6 +37,8 @@ import type {
   SpaceItemGrants,
   SpaceItemLink,
   SpaceTrash,
+  TeamStorageConfig,
+  UpdateTeamStorageInput,
   UploadStatus,
   WorkspaceDirectory,
   WorkspaceInvite,
@@ -93,6 +106,18 @@ export type SupadrivePreloadAPI = {
   getPinnedSpacePaths: () => Promise<{ paths: string[] }>;
   unpinAllSpacePaths: () => Promise<{ paths: string[] }>;
   dropSpaceCache: () => Promise<void>;
+  listAccessKeys: (filespaceID: string) => Promise<AccessKeySummary[]>;
+  createAccessKey: (input: CreateAccessKeyInput) => Promise<CreatedAccessKey>;
+  revokeAccessKey: (filespaceID: string, keyID: string) => Promise<void>;
+  listBranches: (filespaceID: string) => Promise<BranchSummary[]>;
+  createBranch: (input: CreateBranchInput) => Promise<BranchSummary>;
+  landBranch: (input: LandBranchInput) => Promise<LandBranchResult>;
+  deleteBranch: (filespaceID: string, branchID: string) => Promise<void>;
+  listFileVersions: (input: ListFileVersionsInput) => Promise<FileVersionsResult>;
+  revertFileVersion: (input: RevertFileVersionInput) => Promise<RevertFileVersionResult>;
+  getTeamStorage: () => Promise<TeamStorageConfig>;
+  updateTeamStorage: (input: UpdateTeamStorageInput) => Promise<TeamStorageConfig>;
+  resetTeamStorage: () => Promise<TeamStorageConfig>;
   getPreferences: () => Promise<DesktopPreferences>;
   getTheme: () => Promise<ThemeMode>;
   setTheme: (theme: ThemePreference) => Promise<DesktopPreferences>;
@@ -185,6 +210,18 @@ const api: SupadrivePreloadAPI = {
   getPinnedSpacePaths: () => ipcRenderer.invoke("supadrive:getPinnedSpacePaths"),
   unpinAllSpacePaths: () => ipcRenderer.invoke("supadrive:unpinAllSpacePaths"),
   dropSpaceCache: () => ipcRenderer.invoke("supadrive:dropSpaceCache"),
+  listAccessKeys: (filespaceID) => ipcRenderer.invoke("supadrive:listAccessKeys", filespaceID),
+  createAccessKey: (input) => ipcRenderer.invoke("supadrive:createAccessKey", input),
+  revokeAccessKey: (filespaceID, keyID) => ipcRenderer.invoke("supadrive:revokeAccessKey", filespaceID, keyID),
+  listBranches: (filespaceID) => ipcRenderer.invoke("supadrive:listBranches", filespaceID),
+  createBranch: (input) => ipcRenderer.invoke("supadrive:createBranch", input),
+  landBranch: (input) => ipcRenderer.invoke("supadrive:landBranch", input),
+  deleteBranch: (filespaceID, branchID) => ipcRenderer.invoke("supadrive:deleteBranch", filespaceID, branchID),
+  listFileVersions: (input) => ipcRenderer.invoke("supadrive:listFileVersions", input),
+  revertFileVersion: (input) => ipcRenderer.invoke("supadrive:revertFileVersion", input),
+  getTeamStorage: () => ipcRenderer.invoke("supadrive:getTeamStorage"),
+  updateTeamStorage: (input) => ipcRenderer.invoke("supadrive:updateTeamStorage", input),
+  resetTeamStorage: () => ipcRenderer.invoke("supadrive:resetTeamStorage"),
   getPreferences: () => ipcRenderer.invoke("supadrive:getPreferences"),
   getTheme: () => ipcRenderer.invoke("supadrive:getTheme"),
   setTheme: (theme) => ipcRenderer.invoke("supadrive:setTheme", theme),

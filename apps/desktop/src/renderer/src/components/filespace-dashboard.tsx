@@ -25,6 +25,11 @@ import {
   EmptyMedia,
   EmptyTitle,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Spinner,
   Table,
   TableBody,
@@ -42,6 +47,7 @@ import {
   IconFilter as Filter,
   IconFolder as Folder,
   IconFolderOpen as FolderOpen,
+  IconGitBranch as GitBranch,
   IconSearch as Search,
   IconSlash as Slash,
   IconSparkles as Sparkles,
@@ -54,6 +60,7 @@ import { isFileSystemExtensionMessage, needsFileSystemExtensionAccess } from "..
 import { formatBytes } from "../app-display";
 import { app } from "../styles/app.stylex";
 import {
+  useBranchesQuery,
   useCopySpaceItemLinkMutation,
   useDeleteSpaceItemMutation,
   useImportFilesMutation,
@@ -61,7 +68,9 @@ import {
   useSpaceDirectoryQuery,
   useWorkspaceDirectoryQuery,
 } from "../queries";
+import { ForkBranchDialog, LandBranchDialog } from "./branch-dialogs";
 import { ErrorMessage } from "./error-message";
+import { FileVersionsDialog } from "./file-versions-dialog";
 import { ShareFolderDialog } from "./share-folder-dialog";
 import { SpaceFileThumbnail } from "./space-file-thumbnail";
 
@@ -97,7 +106,17 @@ export function FilespaceDashboard({
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepth = useRef(0);
   const [shareEntry, setShareEntry] = useState<SpaceEntry | null>(null);
+  const [versionEntry, setVersionEntry] = useState<SpaceEntry | null>(null);
+  const [activeBranch, setActiveBranch] = useState("main");
+  const [forkOpen, setForkOpen] = useState(false);
+  const [landOpen, setLandOpen] = useState(false);
   const isReady = status.state === "ready";
+  const branchesQuery = useBranchesQuery(filespace.id, isReady);
+  const branches = branchesQuery.data ?? [];
+  const branchItems: Record<string, string> = Object.fromEntries(branches.map((branch) => [branch.id, branch.id]));
+  if (branches.length > 0 && !branchItems[activeBranch]) {
+    branchItems[activeBranch] = activeBranch;
+  }
   const directory = useSpaceDirectoryQuery(currentPath, isReady, filespace.id);
   const pathSegments = currentPath.split("/").filter(Boolean);
   const pendingCount = uploads.filter((file) => file.status === "uploading" || file.status === "pending").length;
@@ -107,7 +126,15 @@ export function FilespaceDashboard({
     setSearch("");
     aiSearch.reset();
     setDisplayKind("all");
+    setActiveBranch("main");
+    setVersionEntry(null);
   }, [filespace.id]);
+
+  useEffect(() => {
+    if (branches.length > 0 && !branches.some((branch) => branch.id === activeBranch)) {
+      setActiveBranch(branches.some((branch) => branch.id === "main") ? "main" : branches[0]!.id);
+    }
+  }, [activeBranch, branches]);
 
   const aiResults = aiSearch.data?.results;
   const aiResultsByID = new Map(aiResults?.map((result) => [result.id, result]));
@@ -245,6 +272,37 @@ export function FilespaceDashboard({
             ) : null}
           </div>
           <div {...sx(app.filesToolbarEnd)}>
+            {branches.length > 0 ? (
+              <>
+                <Select
+                  items={branchItems}
+                  value={activeBranch}
+                  onValueChange={(value) => {
+                    if (typeof value === "string") {
+                      setActiveBranch(value);
+                    }
+                  }}
+                >
+                  <SelectTrigger aria-label="Branch" size="sm" sx={app.branchSelect}>
+                    <GitBranch {...sx(app.folderTiny)} />
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.keys(branchItems).map((branchID) => (
+                      <SelectItem key={branchID} value={branchID}>{branchID}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button onClick={() => setForkOpen(true)} size="sm" variant="outline">
+                  Fork
+                </Button>
+                {activeBranch !== "main" ? (
+                  <Button onClick={() => setLandOpen(true)} size="sm" variant="outline">
+                    Land
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
             <div {...sx(app.filesSearch)}>
               <Search {...sx(app.filesSearchIcon)} />
               <Input
@@ -443,6 +501,11 @@ export function FilespaceDashboard({
                     >
                       Copy Link
                     </ContextMenuItem>
+                    {entry.kind === "file" ? (
+                      <ContextMenuItem onClick={() => setVersionEntry(entry)}>
+                        Version history
+                      </ContextMenuItem>
+                    ) : null}
                     {isOwner && entry.kind === "directory" ? (
                       <ContextMenuItem onClick={() => setShareEntry(entry)}>
                         Share…
@@ -492,6 +555,11 @@ export function FilespaceDashboard({
                   >
                     Copy Link
                   </ContextMenuItem>
+                  {entry.kind === "file" ? (
+                    <ContextMenuItem onClick={() => setVersionEntry(entry)}>
+                      Version history
+                    </ContextMenuItem>
+                  ) : null}
                   {isOwner && entry.kind === "directory" ? (
                     <ContextMenuItem onClick={() => setShareEntry(entry)}>
                       Share…
@@ -525,6 +593,36 @@ export function FilespaceDashboard({
           }
         }}
       />
+      <FileVersionsDialog
+        branch={activeBranch === "main" ? undefined : activeBranch}
+        entry={versionEntry}
+        filespaceID={filespace.id}
+        onOpenChange={(open) => {
+          if (!open) {
+            setVersionEntry(null);
+          }
+        }}
+      />
+      {branches.length > 0 ? (
+        <>
+          <ForkBranchDialog
+            branches={branches}
+            defaultFromBranch={activeBranch}
+            filespaceID={filespace.id}
+            onCreated={(branch) => setActiveBranch(branch.id)}
+            onOpenChange={setForkOpen}
+            open={forkOpen}
+          />
+          <LandBranchDialog
+            branches={branches}
+            filespaceID={filespace.id}
+            onLanded={(target) => setActiveBranch(target)}
+            onOpenChange={setLandOpen}
+            open={landOpen}
+            sourceBranchID={activeBranch}
+          />
+        </>
+      ) : null}
     </div>
   );
 }

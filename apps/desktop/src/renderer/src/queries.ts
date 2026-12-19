@@ -6,17 +6,23 @@ import { retryRequest } from "../../shared/request-errors";
 import type {
   SupadriveFolderStatus,
   CancelFilespaceDeletionInput,
+  CreateAccessKeyInput,
+  CreateBranchInput,
   CreateFilespaceInput,
   DeleteFilespaceInput,
   DeleteSpaceItemInput,
   CreateWorkspaceInput,
   InviteMemberInput,
+  LandBranchInput,
+  ListFileVersionsInput,
   PrepareSupadriveFolderInput,
   ProductFilespace,
   ProductFilespaceList,
+  RevertFileVersionInput,
   SetSpaceItemGrantInput,
   SpaceDirectory,
   SpaceTrash,
+  UpdateTeamStorageInput,
   WorkspaceAccess,
   WorkspaceRole,
 } from "../../shared/product-types";
@@ -47,6 +53,11 @@ export const queryKeys = {
   spaceTrash: ["spaceTrash"] as const,
   spaceDirectory: (filespaceID: string, path: string) => ["spaceDirectory", filespaceID, path] as const,
   spaceItemGrants: (path: string) => ["spaceItemGrants", path] as const,
+  accessKeys: (filespaceID: string) => ["accessKeys", filespaceID] as const,
+  branches: (filespaceID: string) => ["branches", filespaceID] as const,
+  fileVersions: (filespaceID: string, itemID: string, branch?: string) =>
+    ["fileVersions", filespaceID, itemID, branch ?? "main"] as const,
+  teamStorage: ["teamStorage"] as const,
 };
 
 type FilespaceQueryData = ProductFilespaceList;
@@ -421,6 +432,118 @@ export function useSetSpaceItemGrantMutation() {
 export function useCopySpaceItemLinkMutation() {
   return useMutation({
     mutationFn: (path: string) => window.supadrive.copySpaceItemLink(path),
+  });
+}
+
+export function useAccessKeysQuery(filespaceID: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.accessKeys(filespaceID),
+    queryFn: () => window.supadrive.listAccessKeys(filespaceID),
+    enabled: enabled && Boolean(filespaceID),
+  });
+}
+
+export function useCreateAccessKeyMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateAccessKeyInput) => window.supadrive.createAccessKey(input),
+    onSuccess: (_created, input) =>
+      void client.invalidateQueries({ queryKey: queryKeys.accessKeys(input.filespaceID) }),
+  });
+}
+
+export function useRevokeAccessKeyMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ filespaceID, keyID }: { filespaceID: string; keyID: string }) =>
+      window.supadrive.revokeAccessKey(filespaceID, keyID),
+    onSuccess: (_result, input) =>
+      void client.invalidateQueries({ queryKey: queryKeys.accessKeys(input.filespaceID) }),
+  });
+}
+
+export function useBranchesQuery(filespaceID: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.branches(filespaceID),
+    queryFn: () => window.supadrive.listBranches(filespaceID),
+    enabled: enabled && Boolean(filespaceID),
+  });
+}
+
+export function useCreateBranchMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateBranchInput) => window.supadrive.createBranch(input),
+    onSuccess: (_created, input) =>
+      void client.invalidateQueries({ queryKey: queryKeys.branches(input.filespaceID) }),
+  });
+}
+
+export function useLandBranchMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: LandBranchInput) => window.supadrive.landBranch(input),
+    onSuccess: (_result, input) => {
+      void client.invalidateQueries({ queryKey: queryKeys.branches(input.filespaceID) });
+      void client.invalidateQueries({ queryKey: ["spaceDirectory"] });
+    },
+  });
+}
+
+export function useDeleteBranchMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ filespaceID, branchID }: { filespaceID: string; branchID: string }) =>
+      window.supadrive.deleteBranch(filespaceID, branchID),
+    onSuccess: (_result, input) =>
+      void client.invalidateQueries({ queryKey: queryKeys.branches(input.filespaceID) }),
+  });
+}
+
+export function useFileVersionsQuery(input: ListFileVersionsInput, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.fileVersions(input.filespaceID, input.itemID, input.branch),
+    queryFn: () => window.supadrive.listFileVersions(input),
+    enabled: enabled && Boolean(input.filespaceID) && Boolean(input.itemID),
+  });
+}
+
+export function useRevertFileVersionMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: RevertFileVersionInput) => window.supadrive.revertFileVersion(input),
+    onSuccess: (_result, input) => {
+      void client.invalidateQueries({ queryKey: queryKeys.fileVersions(input.filespaceID, input.itemID, input.branch) });
+      void client.invalidateQueries({ queryKey: ["spaceDirectory"] });
+    },
+  });
+}
+
+export function useTeamStorageQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.teamStorage,
+    queryFn: () => window.supadrive.getTeamStorage(),
+    enabled,
+  });
+}
+
+export function useUpdateTeamStorageMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateTeamStorageInput) => window.supadrive.updateTeamStorage(input),
+    onSuccess: (config) => {
+      client.setQueryData(queryKeys.teamStorage, config);
+    },
+  });
+}
+
+export function useResetTeamStorageMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => window.supadrive.resetTeamStorage(),
+    onSuccess: (config) => {
+      client.setQueryData(queryKeys.teamStorage, config);
+    },
   });
 }
 
