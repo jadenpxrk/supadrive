@@ -1,0 +1,85 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: supadrive
+      POSTGRES_USER: supadrive
+      POSTGRES_PASSWORD: supadrive
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U supadrive -d supadrive"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  s3:
+    image: ghcr.io/versity/versitygw:latest
+    environment:
+      BUCKET_NAME: ${SUPADRIVE_STORAGE_BUCKET:-supadrive-e2e}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p "/data/$${BUCKET_NAME}"
+        exec /usr/local/bin/versitygw --port :9000 --access supadrive --secret supadrive-secret-key --allow-any-region posix /data
+    ports:
+      - "127.0.0.1:19000:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9000 || (exec 3<>/dev/tcp/127.0.0.1/9000) 2>/dev/null || true"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3:
+        condition: service_started
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      NODE_ENV: development
+      PORT: "8080"
+      DATABASE_URL: postgres://supadrive:supadrive@postgres:5432/supadrive
+      SESSION_SECRET: e2e-dev-session-secret-0123456789
+      SUPADRIVE_API_RETURN_LOGIN_CODES: "1"
+      SUPADRIVE_EMAIL_PROVIDER: console
+      SUPADRIVE_MASTER_KEY_BASE64: ${SUPADRIVE_MASTER_KEY_BASE64:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+      SUPADRIVE_STORAGE_BUCKET: ${SUPADRIVE_STORAGE_BUCKET:-supadrive-e2e}
+      SUPADRIVE_STORAGE_REGION: ${SUPADRIVE_STORAGE_REGION:-us-east-1}
+      SUPADRIVE_STORAGE_ENDPOINT_URL: ${SUPADRIVE_STORAGE_ENDPOINT_URL:-http://s3:9000}
+      SUPADRIVE_STORAGE_ACCESS_KEY_ID: ${SUPADRIVE_STORAGE_ACCESS_KEY_ID:-supadrive}
+      SUPADRIVE_STORAGE_SECRET_ACCESS_KEY: ${SUPADRIVE_STORAGE_SECRET_ACCESS_KEY:-supadrive-secret-key}
+      SUPADRIVE_STORAGE_SESSION_TOKEN: ${SUPADRIVE_STORAGE_SESSION_TOKEN:-}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  fuse-client:
+    build:
+      context: ../..
+      dockerfile: scripts/e2e/Dockerfile.fuse
+    depends_on:
+      api:
+        condition: service_healthy
+    devices:
+      - "/dev/fuse:/dev/fuse"
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    environment:
+      SUPADRIVE_API_URL: http://api:8080
+      AWS_KMS_KEY_ARN: ${AWS_KMS_KEY_ARN:-}

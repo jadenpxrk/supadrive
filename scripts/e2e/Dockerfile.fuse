@@ -1,0 +1,29 @@
+FROM golang:1.25-bookworm
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    fuse3 \
+    git \
+    jq \
+    python3 \
+  && rm -rf /var/lib/apt/lists/* \
+  && sed -i 's/^#user_allow_other/user_allow_other/' /etc/fuse.conf \
+  && grep -q '^user_allow_other' /etc/fuse.conf || echo 'user_allow_other' >> /etc/fuse.conf
+
+WORKDIR /src/runtime
+
+COPY runtime/go.mod runtime/go.sum ./
+RUN go mod download
+
+COPY runtime/ ./
+RUN CGO_ENABLED=0 go build -o /usr/local/bin/supadrive ./cmd/supadrive \
+  && CGO_ENABLED=0 go build -o /usr/local/bin/supadrive-bench ./cmd/supadrive-bench
+
+COPY runtime/bench/compile-bench.sh /usr/local/bin/compile-bench.sh
+COPY scripts/e2e/fuse-e2e-suite.sh /usr/local/bin/fuse-e2e-suite.sh
+RUN chmod +x /usr/local/bin/compile-bench.sh /usr/local/bin/fuse-e2e-suite.sh
+
+WORKDIR /
+CMD ["/usr/local/bin/fuse-e2e-suite.sh"]
