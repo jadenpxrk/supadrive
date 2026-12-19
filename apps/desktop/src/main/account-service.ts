@@ -5,6 +5,7 @@ import type {
   BackendCreatedAccessKey,
   BackendCreateFilespaceResponse,
   BackendCreateTeamResponse,
+  BackendEncryptionKeyRotation,
   BackendEncryptionMode,
   BackendFileSpaceItems,
   BackendFileSpaceTrash,
@@ -281,6 +282,15 @@ export class AccountService {
     token: string,
   ): Promise<BackendRevertFileResult> {
     return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/items/${encodeURIComponent(itemID)}/revert`, body, token);
+  }
+
+  async rotateFileSpaceEncryptionKey(
+    teamID: string,
+    workspaceID: string,
+    fileSpaceID: string,
+    token: string,
+  ): Promise<BackendEncryptionKeyRotation> {
+    return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/encryption/rotate`, {}, token);
   }
 
   async getTeamStorage(teamID: string, token: string): Promise<BackendTeamStorageConfig> {

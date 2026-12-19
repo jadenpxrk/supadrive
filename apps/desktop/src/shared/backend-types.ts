@@ -24,8 +24,16 @@ export type BackendFilespace = {
   caseSensitive?: boolean;
   encryptionMode?: BackendEncryptionMode;
   kmsKeyArn?: string | null;
+  dekVersion?: number;
   purgeAt?: string;
   appConfig?: BackendAppConfig;
+};
+
+export type BackendEncryptionKeyRotation = {
+  fileSpaceID: string;
+  encryptionMode: BackendEncryptionMode;
+  kmsKeyArn: string | null;
+  dekVersion: number;
 };
 
 export type BackendAppConfig = {

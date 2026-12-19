@@ -30,7 +30,15 @@ export type ProductFilespace = {
   caseSensitive?: boolean;
   encryptionMode?: EncryptionMode;
   kmsKeyArn?: string | null;
+  dekVersion?: number;
   purgeAt?: string;
+};
+
+export type EncryptionKeyRotation = {
+  fileSpaceID: string;
+  encryptionMode: EncryptionMode;
+  kmsKeyArn: string | null;
+  dekVersion: number;
 };
 
 export type ProductFilespaceList = {

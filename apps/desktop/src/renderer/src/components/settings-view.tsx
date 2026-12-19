@@ -17,6 +17,7 @@ import { accountDisplayName, accountInitials, folderStateLabel } from "../app-di
 import { app } from "../styles/app.stylex";
 import { AccessKeysSettings } from "./access-keys-settings";
 import { BranchesSettings } from "./branches-settings";
+import { EncryptionSettings } from "./encryption-settings";
 import { KeyboardShortcutsSettings } from "./keyboard-shortcuts-settings";
 import { MembersSettings } from "./members-settings";
 import { PlanSettings } from "./plan-settings";
@@ -56,6 +57,7 @@ export function SettingsView({
   const spaces = resources.filespaces
     .slice()
     .sort((left, right) => left.name.localeCompare(right.name));
+  const currentSpace = spaces.find((space) => space.id === resources.currentFilespaceID) ?? spaces[0];
 
   if (section === "overview") {
     return (
@@ -342,9 +344,8 @@ export function SettingsView({
           <ErrorMessage message={cancelDeletion.error.message} />
         ) : null}
       </section>
-      <BranchesSettings
-        filespace={spaces.find((space) => space.id === resources.currentFilespaceID) ?? spaces[0]}
-      />
+      <EncryptionSettings filespace={currentSpace} />
+      <BranchesSettings filespace={currentSpace} />
       <SpaceTrashSection enabled={Boolean(resources.currentFilespaceID)} />
       <DeleteSpaceDialog
         open={spaceToDelete !== null}

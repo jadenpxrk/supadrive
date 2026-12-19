@@ -80,6 +80,7 @@ export function mapFilespace(filespace: BackendFilespace): ProductFilespace {
     ...(filespace.caseSensitive === undefined ? {} : { caseSensitive: filespace.caseSensitive }),
     ...(filespace.encryptionMode === undefined ? {} : { encryptionMode: filespace.encryptionMode }),
     ...(filespace.kmsKeyArn === undefined ? {} : { kmsKeyArn: filespace.kmsKeyArn }),
+    ...(filespace.dekVersion === undefined ? {} : { dekVersion: filespace.dekVersion }),
     ...(filespace.purgeAt ? { purgeAt: filespace.purgeAt } : {}),
   };
 }

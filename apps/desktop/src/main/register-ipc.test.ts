@@ -37,6 +37,7 @@ const {
         revokeSession: vi.fn(),
         restoreSession: vi.fn(),
         revertFileVersion: vi.fn(),
+        rotateFileSpaceEncryptionKey: vi.fn(),
         teamState: vi.fn(),
         updateTeamStorage: vi.fn(),
       },
@@ -182,7 +183,7 @@ describe("account loading failures", () => {
       .toBeLessThan(folderService.disconnect.mock.invocationCallOrder[0]);
   });
 
-  it("forwards access key, branch, version, and storage IPC handlers", async () => {
+  it("forwards access key, branch, version, encryption, and storage IPC handlers", async () => {
     runtime.sessionStore.get.mockReturnValue({
       teamID: "team-1",
       sessionToken: "tok",
@@ -213,6 +214,12 @@ describe("account loading failures", () => {
       revision: 4,
       item: { id: "item-uuid", version: 3 },
     });
+    runtime.accountService.rotateFileSpaceEncryptionKey.mockResolvedValue({
+      fileSpaceID: "sp-1",
+      encryptionMode: "managed_kms",
+      kmsKeyArn: null,
+      dekVersion: 2,
+    });
     runtime.accountService.getTeamStorage.mockResolvedValue({ teamID: "team-1", isCustom: false });
     runtime.accountService.updateTeamStorage.mockResolvedValue({ teamID: "team-1", isCustom: true });
     runtime.accountService.resetTeamStorage.mockResolvedValue({ teamID: "team-1", isCustom: false });
@@ -238,6 +245,10 @@ describe("account loading failures", () => {
     const reverted = await handlers.get("supadrive:revertFileVersion")!(undefined, { filespaceID: "sp-1", itemID: "/docs/spec.md", version: 1 });
     expect(runtime.accountService.revertFileVersion).toHaveBeenCalledWith("team-1", "ws-1", "sp-1", "item-uuid", { version: 1 }, "tok");
     expect(reverted).toEqual({ status: "committed", revision: 4, itemID: "item-uuid", version: 3 });
+
+    await expect(handlers.get("supadrive:rotate-encryption-key")!(undefined, "sp-1"))
+      .resolves.toEqual({ fileSpaceID: "sp-1", encryptionMode: "managed_kms", kmsKeyArn: null, dekVersion: 2 });
+    expect(runtime.accountService.rotateFileSpaceEncryptionKey).toHaveBeenCalledWith("team-1", "ws-1", "sp-1", "tok");
 
     await expect(handlers.get("supadrive:getTeamStorage")!(undefined)).resolves.toEqual({ teamID: "team-1", isCustom: false });
     await expect(handlers.get("supadrive:updateTeamStorage")!(undefined, { bucket: "b", region: "us-east-1", iamRoleArn: "arn:aws:iam::1:role/r" }))

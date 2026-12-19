@@ -8,6 +8,7 @@ import type {
   CancelFilespaceDeletionInput,
   DeleteFilespaceInput,
   CreateWorkspaceInput,
+  EncryptionKeyRotation,
   FileVersionsResult,
   InviteMemberInput,
   LandBranchInput,
@@ -574,6 +575,16 @@ export function registerIpc(): void {
       itemID: result.item.id,
       ...(result.item.version === undefined ? {} : { version: result.item.version }),
     };
+  });
+
+  registerHandle("supadrive:rotate-encryption-key", async (_event, filespaceID: string): Promise<EncryptionKeyRotation> => {
+    const scope = await resolveFilespaceScope(filespaceID);
+    return runtime.accountService.rotateFileSpaceEncryptionKey(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      scope.sessionToken,
+    );
   });
 
   registerHandle("supadrive:getTeamStorage", async (): Promise<TeamStorageConfig> => {

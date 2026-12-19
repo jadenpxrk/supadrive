@@ -11,6 +11,7 @@ import type {
   CreatedAccessKey,
   CreateSpaceFolderInput,
   DeleteFilespaceInput,
+  EncryptionKeyRotation,
   DeleteSpaceItemInput,
   CreateWorkspaceInput,
   FileVersionsResult,
@@ -115,6 +116,7 @@ export type SupadrivePreloadAPI = {
   deleteBranch: (filespaceID: string, branchID: string) => Promise<void>;
   listFileVersions: (input: ListFileVersionsInput) => Promise<FileVersionsResult>;
   revertFileVersion: (input: RevertFileVersionInput) => Promise<RevertFileVersionResult>;
+  rotateFileSpaceEncryptionKey: (filespaceID: string) => Promise<EncryptionKeyRotation>;
   getTeamStorage: () => Promise<TeamStorageConfig>;
   updateTeamStorage: (input: UpdateTeamStorageInput) => Promise<TeamStorageConfig>;
   resetTeamStorage: () => Promise<TeamStorageConfig>;
@@ -219,6 +221,7 @@ const api: SupadrivePreloadAPI = {
   deleteBranch: (filespaceID, branchID) => ipcRenderer.invoke("supadrive:deleteBranch", filespaceID, branchID),
   listFileVersions: (input) => ipcRenderer.invoke("supadrive:listFileVersions", input),
   revertFileVersion: (input) => ipcRenderer.invoke("supadrive:revertFileVersion", input),
+  rotateFileSpaceEncryptionKey: (filespaceID) => ipcRenderer.invoke("supadrive:rotate-encryption-key", filespaceID),
   getTeamStorage: () => ipcRenderer.invoke("supadrive:getTeamStorage"),
   updateTeamStorage: (input) => ipcRenderer.invoke("supadrive:updateTeamStorage", input),
   resetTeamStorage: () => ipcRenderer.invoke("supadrive:resetTeamStorage"),

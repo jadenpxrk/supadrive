@@ -207,6 +207,7 @@ describe("AccountService", () => {
     await service.deleteBranch("team-1", "ws-1", "sp-1", "feat/a", "token-1");
     await service.listFileVersions("team-1", "ws-1", "sp-1", "item-1", "token-1", { branch: "feat/a", limit: 25 });
     await service.revertFileVersion("team-1", "ws-1", "sp-1", "item-1", { version: 2, branch: "feat/a" }, "token-1");
+    await service.rotateFileSpaceEncryptionKey("team-1", "ws-1", "sp-1", "token-1");
     await service.getTeamStorage("team-1", "token-1");
     await service.updateTeamStorage("team-1", {
       bucket: "custom-bucket",
@@ -258,6 +259,12 @@ describe("AccountService", () => {
         url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/items/item-1/revert",
         auth: "Bearer token-1",
         body: { version: 2, branch: "feat/a" },
+      },
+      {
+        method: "POST",
+        url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/encryption/rotate",
+        auth: "Bearer token-1",
+        body: {},
       },
       { method: "GET", url: "https://api.supadrive.test/v1/teams/team-1/storage", auth: "Bearer token-1" },
       {

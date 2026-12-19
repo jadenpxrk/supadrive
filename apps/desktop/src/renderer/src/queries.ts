@@ -519,6 +519,14 @@ export function useRevertFileVersionMutation() {
   });
 }
 
+export function useRotateFileSpaceEncryptionKeyMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (filespaceID: string) => window.supadrive.rotateFileSpaceEncryptionKey(filespaceID),
+    onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.filespaces }),
+  });
+}
+
 export function useTeamStorageQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.teamStorage,
