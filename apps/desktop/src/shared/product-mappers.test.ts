@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { appConfigForFilespace, FORBIDDEN_PRODUCT_WORDS, mapCreatedFilespace, mapFilespacesForCurrentConfig, mapFolderStatus, mapSpaceFiles, mapTeamState, mapUploadStatus, mapWorkspaceDirectory, mapWorkspaceInvite } from "./product-mappers";
+import { appConfigForFilespace, FORBIDDEN_PRODUCT_WORDS, mapCreatedFilespace, mapFilespace, mapFilespacesForCurrentConfig, mapFolderStatus, mapSpaceFiles, mapTeamState, mapUploadStatus, mapWorkspaceDirectory, mapWorkspaceInvite, parseBranchConflicts } from "./product-mappers";
 import { emptyWorkspaceDirectory } from "./workspace-directory";
 
 describe("product mappers", () => {
@@ -306,5 +306,34 @@ describe("product mappers", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
       status: "pending",
     });
+  });
+
+  it("maps optional filespace encryption and case-sensitivity fields", () => {
+    expect(mapFilespace({
+      id: "space-1",
+      teamID: "team-1",
+      workspaceID: "ws-1",
+      name: "Vault",
+      caseSensitive: true,
+      encryptionMode: "managed_kms",
+      kmsKeyArn: "arn:aws:kms:us-east-1:123:key/abc",
+    })).toEqual({
+      id: "space-1",
+      workspaceId: "ws-1",
+      name: "Vault",
+      caseSensitive: true,
+      encryptionMode: "managed_kms",
+      kmsKeyArn: "arn:aws:kms:us-east-1:123:key/abc",
+    });
+  });
+
+  it("parses structured branch conflict lists from 409 error messages", () => {
+    const error = new Error(
+      'Supadrive account request failed (409): {"error":"branch conflict","conflicts":[{"path":"/a.txt","itemID":"item-1","reason":"modified on both branches"}]}',
+    );
+    expect(parseBranchConflicts(error)).toEqual([
+      { path: "/a.txt", itemID: "item-1", reason: "modified on both branches" },
+    ]);
+    expect(parseBranchConflicts(new Error("network failure"))).toEqual([]);
   });
 });

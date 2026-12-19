@@ -187,8 +187,17 @@ describe("Supadrive TypeScript API", () => {
       operation: "head",
     }, createdTeam.sessionToken);
     expect(controlGrantResponse.status).toBe(200);
-    const controlGrant = await controlGrantResponse.json() as { method: string; objectKey: string };
+    const controlGrant = await controlGrantResponse.json() as {
+      method: string;
+      url: string;
+      headers: Record<string, string>;
+      objectKey: string;
+    };
     expect(controlGrant.method).toBe("HEAD");
+    expect(controlGrant.url).toContain(
+      `/v1/teams/${createdTeam.team.id}/workspaces/${createdTeam.workspace.id}/file-spaces/${fileSpace.fileSpace.id}/manifests/control`,
+    );
+    expect(controlGrant.headers).toEqual({ Authorization: `Bearer ${createdTeam.sessionToken}` });
     expect(controlGrant.objectKey).toBe(fileSpace.appConfig.controlKey);
 
     const controlUploadResponse = await postJSON(app, "/v1/storage/grants", {
@@ -213,7 +222,7 @@ describe("Supadrive TypeScript API", () => {
       contentType: "application/vnd.supadrive.priority+json",
     }, createdTeam.sessionToken);
     expect(priorityGrantResponse.status).toBe(403);
-    expect(issuedGrants).toHaveLength(1);
+    expect(issuedGrants).toHaveLength(0);
 
     const missingGrantAuth = await postJSON(app, "/v1/storage/grants", {
       teamID: createdTeam.team.id,
@@ -430,7 +439,7 @@ describe("Supadrive TypeScript API", () => {
     const response = await postJSON(app, "/v1/login/code", { email: "person@example.com" });
 
     expect(response.status).toBe(500);
-    await expect(response.json()).resolves.toEqual({ error: "request failed" });
+    await expect(response.json()).resolves.toEqual({ error: "request failed", effect: "Unknown" });
   });
 });
 

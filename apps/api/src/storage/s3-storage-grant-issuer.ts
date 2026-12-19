@@ -18,6 +18,7 @@ export type S3StorageGrantIssuerOptions = {
   presign?: S3Presigner;
   accessKeyId?: string;
   secretAccessKey?: string;
+  sessionToken?: string;
 };
 
 export class S3StorageGrantIssuer implements StorageGrantIssuer {
@@ -25,12 +26,14 @@ export class S3StorageGrantIssuer implements StorageGrantIssuer {
   private readonly presign: S3Presigner;
   private readonly accessKeyId?: string;
   private readonly secretAccessKey?: string;
+  private readonly sessionToken?: string;
 
   constructor(options: S3StorageGrantIssuerOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.presign = options.presign ?? getSignedUrl;
     this.accessKeyId = options.accessKeyId;
     this.secretAccessKey = options.secretAccessKey;
+    this.sessionToken = options.sessionToken;
   }
 
   async issue(input: StorageGrantIssueInput): Promise<StorageGrantResponse> {
@@ -38,8 +41,9 @@ export class S3StorageGrantIssuer implements StorageGrantIssuer {
     const client = objectStoreClient({
       region: input.region,
       endpointURL: input.endpointURL,
-      accessKeyId: this.accessKeyId,
-      secretAccessKey: this.secretAccessKey,
+      accessKeyId: input.credentials?.accessKeyId ?? this.accessKeyId,
+      secretAccessKey: input.credentials?.secretAccessKey ?? this.secretAccessKey,
+      sessionToken: input.credentials ? input.credentials.sessionToken : this.sessionToken,
     });
     const command = storageGrantCommand(input);
     const url = await this.presign(client, command, { expiresIn });

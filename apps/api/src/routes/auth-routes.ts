@@ -20,6 +20,7 @@ import {
   loginAllowed,
   loginNotAllowed,
   rateLimit,
+  resolveStorageCredentials,
   storageGrantObjectKey,
 } from "./app-helpers.js";
 
@@ -101,7 +102,7 @@ export function registerAuthRoutes(app: Hono, ctx: SupadriveRouteContext): void 
         storage: config.storage,
         minAccess: input.operation === "upload" ? "write" : "read",
       });
-      if (grantContext.appConfig.deviceID !== input.deviceID) {
+      if (grantContext.principalKind !== "access_key" && (!input.deviceID || grantContext.appConfig.deviceID !== input.deviceID)) {
         return context.text("device not authorized", 403);
       }
       if (!grantContext.appConfig.bucket || !grantContext.appConfig.region || !grantContext.appConfig.objectPrefix) {
@@ -112,7 +113,9 @@ export function registerAuthRoutes(app: Hono, ctx: SupadriveRouteContext): void 
         : input.expiresInSeconds;
       const expiresAt = new Date(now().getTime() + expiresInSeconds * 1000).toISOString();
       const objectKey = storageGrantObjectKey(grantContext.appConfig, input);
-      if (input.target !== "object" && !grantContext.fullSpaceAccess) {
+      const routeToManifest = (input.target === "control" && input.operation !== "upload")
+        || (input.target !== "object" && !grantContext.fullSpaceAccess);
+      if (routeToManifest) {
         if (input.operation === "upload") return context.text("forbidden", 403);
         const path = `/v1/teams/${encodeURIComponent(input.teamID)}/workspaces/${encodeURIComponent(input.workspaceID)}/file-spaces/${encodeURIComponent(input.fileSpaceID)}/manifests/${input.target}`;
         return context.json({
@@ -125,12 +128,13 @@ export function registerAuthRoutes(app: Hono, ctx: SupadriveRouteContext): void 
         });
       }
       let identity: { versionID?: string; etag?: string } = {};
+      const credentials = await resolveStorageCredentials(ctx, grantContext);
       if (input.target === "object" && input.operation !== "upload") {
         const scope = {
           teamID: input.teamID, workspaceID: input.workspaceID, fileSpaceID: input.fileSpaceID,
           token, now: now(), storage: config.storage, minAccess: "read" as const,
         };
-        identity = await authorizedObjectIdentity(fileSpaceObjectStore, store, grantContext, scope, objectKey);
+        identity = await authorizedObjectIdentity(fileSpaceObjectStore, store, grantContext, scope, objectKey, credentials);
       }
       const grant = await storageGrantIssuer.issue({
         operation: input.operation,
@@ -142,6 +146,7 @@ export function registerAuthRoutes(app: Hono, ctx: SupadriveRouteContext): void 
         etag: identity.etag,
         contentType: input.contentType,
         expiresAt,
+        ...(credentials ? { credentials } : {}),
       });
       if (input.operation === "upload") {
         context.header("Deprecation", "true");

@@ -1,3 +1,4 @@
+import type { BranchConflict, BranchSummary, FileVersionEntry, LandBranchPreview, LandBranchResult } from "../contracts/branches.js";
 import { maxProgressiveChunkCount, type FileSpaceChange, type FileSpaceItem, type FileSpaceItemChunk, type LegacyControlManifest } from "../contracts/files.js";
 import type { z } from "zod";
 import type { priorityRequestSchema } from "../contracts/files.js";
@@ -12,19 +13,40 @@ export type FileSpaceScopeInput = {
   now: Date;
   storage: StorageDefaults;
   minAccess?: "read" | "write";
+  branchID?: string;
 };
+
+export const DEFAULT_BRANCH_ID = "main";
+
+export function itemNameKey(name: string, caseSensitive: boolean): string {
+  return caseSensitive ? name : name.toLowerCase();
+}
 
 export type CreateFileSpaceItemStoreInput = FileSpaceScopeInput & {
   beforePublish?: (item: FileSpaceItem) => Promise<void>;
   deviceID: string;
   idempotencyKey: string;
   baseRevision: number;
-  kind: "file" | "folder";
+  ignoreBaseRevision?: boolean;
+  kind: "file" | "folder" | "symlink";
+  branchID?: string;
   parentItemID: string | null;
   name: string;
+  mode?: number;
+  linkTarget?: string;
   contentType?: string;
   sizeBytes?: number;
   chunkSizeBytes?: number;
+  contentSha256?: string;
+  reuseObjectKey?: string;
+  originItemID?: string | null;
+  encrypted?: boolean;
+  encryptionIV?: string;
+  dekVersion?: number;
+  encryptedSizeBytes?: number;
+  slabOffset?: number;
+  slabLength?: number;
+  nameKey?: string;
   modifiedAt: string;
   requestFingerprint: string;
 };
@@ -77,6 +99,12 @@ export type FileSpaceSnapshot = {
   items: FileSpaceItem[];
 };
 
+export type FileSpaceItemPage = {
+  revision: number;
+  items: FileSpaceItem[];
+  nextCursor: string | null;
+};
+
 export type FileSpaceGarbageCandidate = {
   fileSpaceID: string;
   teamID: string;
@@ -127,7 +155,17 @@ export type FileSpaceStore = {
     itemID: string;
     sizeBytes: number;
     contentType?: string;
+    contentSha256?: string;
+    reuseObjectKey?: string;
+    encrypted?: boolean;
+    encryptionIV?: string;
+    dekVersion?: number;
+    encryptedSizeBytes?: number;
+    slabOffset?: number;
+    slabLength?: number;
     name?: string;
+    nameKey?: string;
+    mode?: number;
     parentItemID?: string | null;
     modifiedAt: string;
     objectPrefix: string;
@@ -147,6 +185,10 @@ export type FileSpaceStore = {
     idempotencyKey: string;
     baseRevision: number;
     identity?: ObjectIdentity;
+    contentSha256?: string;
+    encrypted?: boolean;
+    encryptionIV?: string;
+    dekVersion?: number;
     requestFingerprint: string;
   }): Promise<CommittedItemMutation>;
   updateFileSpaceItem(input: FileSpaceScopeInput & {
@@ -155,7 +197,27 @@ export type FileSpaceStore = {
     baseRevision: number;
     baseVersion: number;
     name?: string;
+    mode?: number;
     parentItemID?: string | null;
+    modifiedAt: string;
+    requestFingerprint: string;
+  }): Promise<CommittedItemMutation>;
+  renameFileSpaceItem(input: FileSpaceScopeInput & {
+    itemID: string;
+    targetParentItemID: string | null;
+    targetName: string;
+    nameKey?: string;
+    replace: boolean;
+    idempotencyKey: string;
+    modifiedAt: string;
+    requestFingerprint: string;
+  }): Promise<CommittedItemMutation>;
+  linkFileSpaceItem(input: FileSpaceScopeInput & {
+    itemID: string;
+    parentItemID: string | null;
+    name: string;
+    nameKey?: string;
+    idempotencyKey: string;
     modifiedAt: string;
     requestFingerprint: string;
   }): Promise<CommittedItemMutation>;
@@ -183,8 +245,42 @@ export type FileSpaceStore = {
   }>;
   // systemView returns every live item regardless of the caller's folder
   // grants; it exists for control-manifest publication, never for responses.
-  fileSpaceSnapshot(input: FileSpaceScopeInput & { systemView?: boolean }): Promise<FileSpaceSnapshot>;
+  fileSpaceSnapshot(input: FileSpaceScopeInput & { systemView?: boolean; branchID?: string }): Promise<FileSpaceSnapshot>;
+  listFileSpaceItems(input: FileSpaceScopeInput & {
+    branchID?: string;
+    parentItemID?: string | null;
+    cursor?: string;
+    limit: number;
+  }): Promise<FileSpaceItemPage>;
+  findAuthorizedObjectIdentity(input: FileSpaceScopeInput & { objectKey: string }): Promise<{ versionID?: string; etag?: string } | null>;
+  principalScopeHash(input: FileSpaceScopeInput): Promise<string>;
+  findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string; dekVersion?: number } | null>;
+  createBranch(input: FileSpaceScopeInput & { name: string; fromBranchID?: string }): Promise<BranchSummary>;
+  listBranches(input: FileSpaceScopeInput): Promise<BranchSummary[]>;
+  deleteBranch(input: FileSpaceScopeInput & { branchID: string }): Promise<void>;
+  previewLandBranch(input: FileSpaceScopeInput & { sourceBranchID: string; targetBranchID?: string }): Promise<LandBranchPreview>;
+  landBranch(input: FileSpaceScopeInput & {
+    sourceBranchID: string;
+    targetBranchID?: string;
+    strategy?: "fail" | "source_wins";
+  }): Promise<LandBranchResult>;
+  listFileVersions(input: FileSpaceScopeInput & {
+    branchID?: string;
+    itemID: string;
+    limit?: number;
+  }): Promise<FileVersionEntry[]>;
+  revertFileVersion(input: FileSpaceScopeInput & {
+    branchID?: string;
+    itemID: string;
+    targetVersion: number;
+  }): Promise<CommittedItemMutation>;
 };
+
+export class BranchConflictError extends Error {
+  constructor(readonly conflicts: BranchConflict[]) {
+    super("branch conflict");
+  }
+}
 
 export class FileSpaceConflictError extends Error {
   constructor(

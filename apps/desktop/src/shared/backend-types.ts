@@ -14,13 +14,26 @@ export type BackendWorkspace = {
   name: string;
 };
 
+export type BackendEncryptionMode = "none" | "managed_kms" | "client_e2ee";
+
 export type BackendFilespace = {
   id: string;
   teamID: string;
   workspaceID: string;
   name: string;
+  caseSensitive?: boolean;
+  encryptionMode?: BackendEncryptionMode;
+  kmsKeyArn?: string | null;
+  dekVersion?: number;
   purgeAt?: string;
   appConfig?: BackendAppConfig;
+};
+
+export type BackendEncryptionKeyRotation = {
+  fileSpaceID: string;
+  encryptionMode: BackendEncryptionMode;
+  kmsKeyArn: string | null;
+  dekVersion: number;
 };
 
 export type BackendAppConfig = {
@@ -170,4 +183,87 @@ export type BackendTrashItem = {
 export type BackendFileSpaceTrash = {
   revision: number;
   items: BackendTrashItem[];
+};
+
+export type BackendAccessKeySummary = {
+  id: string;
+  teamID: string;
+  workspaceID: string;
+  fileSpaceID: string;
+  branchID: string | null;
+  name: string;
+  keyPrefix: string;
+  access: Exclude<BackendFileSpaceAccess, "none">;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+};
+
+export type BackendCreatedAccessKey = BackendAccessKeySummary & {
+  secret: string;
+};
+
+export type BackendBranchSummary = {
+  id: string;
+  parentBranchID: string | null;
+  baseRevision: number;
+  headRevision: number;
+  createdBy: string | null;
+  createdAt: string;
+};
+
+export type BackendBranchConflict = {
+  path: string;
+  itemID: string;
+  reason: string;
+};
+
+export type BackendLandBranchResult = {
+  landed: true;
+  revision: number;
+  appliedCount: number;
+  targetBranchID: string;
+  sourceBranchID: string;
+};
+
+export type BackendFileVersionEntry = {
+  id: string;
+  fileSpaceID: string;
+  branchID: string;
+  itemID: string;
+  version: number;
+  revision: number;
+  name: string;
+  parentItemID: string | null;
+  kind: "file" | "folder" | "symlink";
+  sizeBytes?: number;
+  contentType?: string;
+  createdAt: string;
+};
+
+export type BackendFileVersionsResponse = {
+  itemID: string;
+  branchID: string;
+  versions: BackendFileVersionEntry[];
+};
+
+export type BackendRevertFileResult = {
+  status: "committed";
+  revision: number;
+  item: BackendFileSpaceItem;
+};
+
+export type BackendTeamStorageConfig = {
+  teamID: string;
+  isCustom: boolean;
+  bucket: string;
+  region: string;
+  endpointURL: string | null;
+  prefix: string;
+  iamRoleArn: string | null;
+  kmsKeyArn: string | null;
+  hasCredentials: boolean;
+  updatedAt: string | null;
 };

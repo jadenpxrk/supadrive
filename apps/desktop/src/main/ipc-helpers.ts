@@ -51,10 +51,10 @@ export function registerHandle<Args extends unknown[], Result>(
   });
 }
 
-export function requireSignedInTeam(): { teamID: string; sessionToken: string } {
+export function requireSignedInTeam(message = "Create a workspace before managing members."): { teamID: string; sessionToken: string } {
   const stored = runtime.sessionStore.get();
   if (!stored.teamID || !stored.sessionToken) {
-    throw new Error("Create a workspace before managing members.");
+    throw new Error(message);
   }
   return { teamID: stored.teamID, sessionToken: stored.sessionToken };
 }

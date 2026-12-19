@@ -99,7 +99,7 @@ describe("PostgresAccountStore", () => {
         );
       }
 
-      await expect(runMigrations(database)).resolves.toEqual(["006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage"]);
+      await expect(runMigrations(database)).resolves.toEqual(["006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
       const store = new PostgresAccountStore(database);
       const user = await store.createUser({ email: "upgrade@example.com" });
       const account = await store.createTeam({
@@ -163,7 +163,7 @@ describe("PostgresAccountStore", () => {
         await database.query(statement);
       }
 
-      await expect(runMigrations(database)).resolves.toEqual(["008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage"]);
+      await expect(runMigrations(database)).resolves.toEqual(["008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
       await expect(runMigrations(database)).resolves.toEqual([]);
     } finally {
       await database.close();
@@ -198,7 +198,7 @@ describe("PostgresAccountStore", () => {
           ('team-1', 'user-b', 'owner', '2026-01-01T00:00:01.000Z')
       `);
 
-      await expect(runMigrations(database)).resolves.toEqual(["014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage"]);
+      await expect(runMigrations(database)).resolves.toEqual(["014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
       await expect(database.query<{ role: string }>(`
         SELECT role FROM supadrive_team_memberships WHERE team_id = 'team-1' ORDER BY user_id
       `)).resolves.toMatchObject({ rows: [{ role: "owner" }, { role: "member" }] });
@@ -240,7 +240,7 @@ describe("PostgresAccountStore", () => {
           ('invite-expired', 'team-1', 'expired@example.com', 'member', 'write', 'user-1', '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')
       `);
 
-      await expect(runMigrations(database)).resolves.toEqual(["015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage"]);
+      await expect(runMigrations(database)).resolves.toEqual(["015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
       await expect(database.query<{ id: string }>(`
         SELECT id FROM supadrive_team_invites ORDER BY id
       `)).resolves.toMatchObject({ rows: [{ id: "invite-new" }] });
@@ -282,7 +282,7 @@ describe("PostgresAccountStore", () => {
           ('filespace-newer', 'team-1', 'workspace-1', ' home ', 'user-1', '2026-06-12T11:01:00.000Z')
       `);
 
-      expect(await runMigrations(database)).toEqual(["002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage"]);
+      expect(await runMigrations(database)).toEqual(["002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
       await expect(database.query("SELECT id FROM supadrive_file_spaces ORDER BY id")).resolves.toMatchObject({
         rows: [{ id: "filespace-oldest" }],
       });
@@ -376,7 +376,7 @@ describe("PostgresAccountStore", () => {
   it("persists the account, workspace, filespace, and session flow", async () => {
     const database = testDatabase();
     try {
-      expect(await runMigrations(database)).toEqual(["001_account_core", "002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage"]);
+      expect(await runMigrations(database)).toEqual(["001_account_core", "002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
       expect(await runMigrations(database)).toEqual([]);
 
       const store = new PostgresAccountStore(database);
@@ -825,6 +825,75 @@ describe("PostgresAccountStore", () => {
         region: "auto",
         endpointURL: "https://example.r2.cloudflarestorage.com",
       });
+    } finally {
+      await database.close();
+    }
+  });
+
+  it("supports case-sensitive spaces, symlinks, paginated listings, and indexed download lookups", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      const store = new PostgresAccountStore(database);
+      const now = new Date("2026-08-13T12:00:00.000Z");
+      const user = await store.createUser({ email: "meta@example.com" });
+      const account = await store.createTeam({
+        ownerUserID: user.id, name: "Meta Team", workspaceName: "Meta Workspace",
+        deviceID: "meta-device", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      const created = await store.createFileSpace({
+        teamID: account.team.id, workspaceID: account.workspace.id, name: "Case Space",
+        deviceID: "meta-device", token: account.sessionToken!, now, storage, caseSensitive: true,
+      });
+      expect(created.fileSpace.caseSensitive).toBe(true);
+      const scope = {
+        teamID: account.team.id, workspaceID: account.workspace.id, fileSpaceID: created.fileSpace.id,
+        token: account.sessionToken!, now, storage,
+      };
+      await store.bootstrapFileSpace({ ...scope, manifest: null });
+      const upper = await store.createFileSpaceItem({
+        ...scope, deviceID: "meta-device", idempotencyKey: "u", requestFingerprint: "u",
+        baseRevision: 0, kind: "folder", parentItemID: null, name: "README", modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      });
+      const lower = await store.createFileSpaceItem({
+        ...scope, deviceID: "meta-device", idempotencyKey: "l", requestFingerprint: "l",
+        baseRevision: 1, kind: "folder", parentItemID: null, name: "readme", modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      });
+      const symlink = await store.createFileSpaceItem({
+        ...scope, deviceID: "meta-device", idempotencyKey: "s", requestFingerprint: "s",
+        baseRevision: 2, kind: "symlink", parentItemID: upper.item.id, name: "link",
+        linkTarget: "../readme", mode: 0o120777, modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      });
+      expect(symlink.item).toMatchObject({ kind: "symlink", branchID: "main", linkTarget: "../readme", mode: 0o120777 });
+
+      const rootPage1 = await store.listFileSpaceItems({ ...scope, parentItemID: null, limit: 1 });
+      expect(rootPage1.items).toHaveLength(1);
+      expect(rootPage1.nextCursor).toBe(rootPage1.items[0]!.id);
+      const rootPage2 = await store.listFileSpaceItems({ ...scope, parentItemID: null, cursor: rootPage1.nextCursor!, limit: 1 });
+      expect(rootPage2.items).toHaveLength(1);
+      expect(rootPage2.nextCursor).toBeNull();
+      expect([rootPage1.items[0]!.id, rootPage2.items[0]!.id].sort()).toEqual([upper.item.id, lower.item.id].sort());
+
+      const filePrepared = await store.createFileSpaceItem({
+        ...scope, deviceID: "meta-device", idempotencyKey: "f", requestFingerprint: "f",
+        baseRevision: 3, kind: "file", parentItemID: upper.item.id, name: "a.bin", sizeBytes: 4,
+        chunkSizeBytes: 2, modifiedAt: now.toISOString(), objectPrefix: created.appConfig.objectPrefix!,
+      });
+      expect(filePrepared.status).toBe("uploading");
+      if (filePrepared.status === "uploading") {
+        await store.completeChunkUpload({
+          ...scope, uploadID: filePrepared.upload.id, index: 0, idempotencyKey: "c0", requestFingerprint: "c0",
+        });
+        await expect(store.findAuthorizedObjectIdentity({ ...scope, objectKey: filePrepared.item.objectKey! }))
+          .resolves.toEqual({ versionID: undefined, etag: undefined });
+        await expect(store.findAuthorizedObjectIdentity({ ...scope, objectKey: `${filePrepared.item.objectKey!}.chunk-000000` }))
+          .resolves.toEqual({});
+        await expect(store.findAuthorizedObjectIdentity({ ...scope, objectKey: "missing/key" }))
+          .resolves.toBeNull();
+      }
     } finally {
       await database.close();
     }

@@ -5,6 +5,7 @@ import { loadConfig } from "./config.js";
 import { runMigrations } from "./db/migrations.js";
 import { PostgresDatabase } from "./db/postgres.js";
 import { collectObjectGarbage } from "./services/object-garbage-collector.js";
+import { PostgresFileSpaceEventBroker } from "./services/file-space-events.js";
 import { PostgresRequestRateLimiter } from "./security/postgres-rate-limiter.js";
 import { S3StorageGrantIssuer } from "./storage/s3-storage-grant-issuer.js";
 import { S3FileSpaceObjectStore } from "./storage/s3-file-space-object-store.js";
@@ -14,15 +15,25 @@ const config = loadConfig();
 const database = config.databaseURL ? PostgresDatabase.fromConnectionString(config.databaseURL) : undefined;
 const store = database ? new PostgresAccountStore(database) : undefined;
 const rateLimiter = database ? new PostgresRequestRateLimiter(database) : undefined;
+const fileSpaceEvents = config.databaseURL && database
+  ? new PostgresFileSpaceEventBroker(config.databaseURL, database)
+  : undefined;
 const storageCredentials = {
   accessKeyId: config.storage.accessKeyID,
   secretAccessKey: config.storage.secretAccessKey,
+  sessionToken: config.storage.sessionToken,
 };
 const fileSpaceObjectStore = new S3FileSpaceObjectStore(storageCredentials);
 
 if (database && store) {
   await runMigrations(database);
   await store.rebindHostedStorage(config.storage);
+}
+
+if (fileSpaceEvents) {
+  void fileSpaceEvents.start().catch((error) => {
+    console.error("postgres event listener failed to start", error);
+  });
 }
 
 const app = createApp({
@@ -32,6 +43,7 @@ const app = createApp({
   fileSpaceObjectStore,
   readiness: database,
   rateLimiter,
+  fileSpaceEvents,
 });
 
 const server = serve({
@@ -83,6 +95,7 @@ async function shutdown(): Promise<void> {
         });
       } finally {
         await maintenancePromise;
+        await fileSpaceEvents?.close();
         await database?.close();
       }
     } finally {

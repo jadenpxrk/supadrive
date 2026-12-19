@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Database, Queryable } from "./postgres.js";
 import { sessionTokenDigest } from "../services/session.js";
 import { joinPrefix } from "../store/account-store.js";
@@ -531,6 +532,397 @@ export const migrations: Migration[] = [
           location.bucket, location.region, location.endpoint_url]);
       }
     },
+  },
+  {
+    id: "020_metadata_foundation",
+    sql: [
+      `
+      ALTER TABLE supadrive_file_spaces
+      ADD COLUMN case_sensitive boolean NOT NULL DEFAULT false
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ADD COLUMN branch_id text NOT NULL DEFAULT 'main'
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      DROP CONSTRAINT IF EXISTS supadrive_file_space_items_kind_check
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      DROP CONSTRAINT IF EXISTS supadrive_file_space_items_constraint_1
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ADD CONSTRAINT supadrive_file_space_items_kind_check
+      CHECK (kind IN ('file', 'folder', 'symlink'))
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ADD COLUMN mode integer
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ADD COLUMN link_target text
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ADD COLUMN name_key text
+      `,
+      `
+      UPDATE supadrive_file_space_items
+      SET name_key = lower(name)
+      WHERE name_key IS NULL
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ALTER COLUMN name_key SET NOT NULL
+      `,
+      `
+      DROP INDEX IF EXISTS supadrive_file_space_items_sibling_name_key
+      `,
+      `
+      CREATE UNIQUE INDEX supadrive_file_space_items_sibling_name_key
+      ON supadrive_file_space_items(file_space_id, branch_id, coalesce(parent_item_id, ''), name_key)
+      WHERE deleted_at IS NULL
+      `,
+      `
+      CREATE INDEX supadrive_file_space_items_branch_parent_id_idx
+      ON supadrive_file_space_items(file_space_id, branch_id, parent_item_id, id)
+      `,
+      `
+      CREATE INDEX supadrive_file_space_items_file_space_object_key_idx
+      ON supadrive_file_space_items(file_space_id, object_key)
+      WHERE object_key IS NOT NULL
+      `,
+    ],
+  },
+  {
+    id: "021_access_keys",
+    sql: [
+      `
+      CREATE TABLE supadrive_access_keys (
+        id text PRIMARY KEY,
+        team_id text NOT NULL REFERENCES supadrive_teams(id) ON DELETE CASCADE,
+        workspace_id text NOT NULL REFERENCES supadrive_workspaces(id) ON DELETE CASCADE,
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        branch_id text,
+        name text NOT NULL,
+        key_prefix text NOT NULL,
+        key_hash text NOT NULL UNIQUE,
+        access text NOT NULL CHECK (access IN ('read', 'write')),
+        created_by text NOT NULL REFERENCES supadrive_users(id),
+        created_at timestamptz NOT NULL,
+        expires_at timestamptz,
+        revoked_at timestamptz,
+        last_used_at timestamptz
+      )
+      `,
+      `
+      CREATE INDEX supadrive_access_keys_file_space_idx
+      ON supadrive_access_keys(file_space_id, created_at)
+      `,
+      `
+      CREATE INDEX supadrive_access_keys_team_idx
+      ON supadrive_access_keys(team_id, file_space_id)
+      `,
+    ],
+  },
+  {
+    id: "022_blobs_branches_versions",
+    sql: [
+      `
+      CREATE TABLE supadrive_blobs (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        object_key text NOT NULL,
+        content_sha256 text,
+        size_bytes bigint NOT NULL DEFAULT 0,
+        ref_count integer NOT NULL DEFAULT 1 CHECK (ref_count >= 0),
+        created_at timestamptz NOT NULL,
+        PRIMARY KEY (file_space_id, object_key)
+      )
+      `,
+      `
+      CREATE INDEX supadrive_blobs_sha256_idx
+      ON supadrive_blobs(file_space_id, content_sha256)
+      WHERE content_sha256 IS NOT NULL
+      `,
+      `
+      CREATE TABLE supadrive_branches (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        id text NOT NULL,
+        parent_branch_id text,
+        base_revision bigint NOT NULL DEFAULT 0,
+        head_revision bigint NOT NULL DEFAULT 0,
+        created_by text,
+        created_at timestamptz NOT NULL,
+        deleted_at timestamptz,
+        PRIMARY KEY (file_space_id, id)
+      )
+      `,
+      `
+      CREATE TABLE supadrive_branch_tombstones (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        branch_id text NOT NULL,
+        item_id text NOT NULL,
+        deleted_at timestamptz NOT NULL,
+        revision bigint NOT NULL,
+        PRIMARY KEY (file_space_id, branch_id, item_id)
+      )
+      `,
+      `
+      CREATE TABLE supadrive_file_versions (
+        id text PRIMARY KEY,
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        branch_id text NOT NULL DEFAULT 'main',
+        item_id text NOT NULL,
+        version bigint NOT NULL,
+        revision bigint NOT NULL,
+        name text NOT NULL,
+        parent_item_id text,
+        kind text NOT NULL CHECK (kind IN ('file', 'folder', 'symlink')),
+        size_bytes bigint,
+        content_type text,
+        mode integer,
+        link_target text,
+        object_key text,
+        object_etag text,
+        object_version_id text,
+        content_sha256 text,
+        chunk_size_bytes integer,
+        chunks jsonb,
+        created_at timestamptz NOT NULL
+      )
+      `,
+      `
+      CREATE INDEX supadrive_file_versions_item_idx
+      ON supadrive_file_versions(file_space_id, branch_id, item_id, version DESC)
+      `,
+      `
+      CREATE INDEX supadrive_file_versions_branch_rev_idx
+      ON supadrive_file_versions(file_space_id, branch_id, revision)
+      `,
+      `
+      CREATE INDEX supadrive_file_versions_object_key_idx
+      ON supadrive_file_versions(file_space_id, object_key)
+      WHERE object_key IS NOT NULL
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ADD COLUMN content_sha256 text
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+      ADD COLUMN origin_item_id text
+      `,
+    ],
+    async run(client) {
+      const spaces = (await client.query<{
+        id: string;
+        created_by: string;
+        created_at: Date | string;
+        revision: number | string | null;
+      }>(`
+        SELECT fs.id, fs.created_by, fs.created_at, r.revision
+        FROM supadrive_file_spaces fs
+        LEFT JOIN supadrive_file_space_revisions r ON r.file_space_id = fs.id
+      `)).rows;
+      for (const space of spaces) {
+        const rev = Number(space.revision ?? 0);
+        await client.query(`
+          INSERT INTO supadrive_branches (file_space_id, id, parent_branch_id, base_revision, head_revision, created_by, created_at)
+          VALUES ($1, 'main', NULL, 0, $2, $3, $4)
+          ON CONFLICT (file_space_id, id) DO NOTHING
+        `, [space.id, rev, space.created_by, space.created_at instanceof Date ? space.created_at.toISOString() : space.created_at]);
+      }
+
+      const items = (await client.query<{
+        id: string;
+        file_space_id: string;
+        branch_id: string;
+        parent_item_id: string | null;
+        kind: string;
+        name: string;
+        mode: number | null;
+        link_target: string | null;
+        version: number | string;
+        size_bytes: number | string | null;
+        content_type: string | null;
+        modified_at: Date | string;
+        object_key: string | null;
+        object_etag: string | null;
+        object_version_id: string | null;
+        chunk_size_bytes: number | string | null;
+        chunks: Array<Record<string, unknown>> | null;
+      }>(`
+        SELECT id, file_space_id, branch_id, parent_item_id, kind, name, mode, link_target,
+               version, size_bytes, content_type, modified_at, object_key, object_etag,
+               object_version_id, chunk_size_bytes, chunks
+        FROM supadrive_file_space_items
+        WHERE deleted_at IS NULL
+      `)).rows;
+
+      for (const item of items) {
+        const createdAt = item.modified_at instanceof Date ? item.modified_at.toISOString() : item.modified_at;
+        await client.query(`
+          INSERT INTO supadrive_file_versions (
+            id, file_space_id, branch_id, item_id, version, revision, name, parent_item_id, kind,
+            size_bytes, content_type, mode, link_target, object_key, object_etag, object_version_id,
+            content_sha256, chunk_size_bytes, chunks, created_at
+          ) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULL, $16, $17, $18)
+        `, [
+          `ver_${randomUUID().replace(/-/g, "")}`,
+          item.file_space_id,
+          item.branch_id ?? "main",
+          item.id,
+          Number(item.version),
+          item.name,
+          item.parent_item_id,
+          item.kind,
+          item.size_bytes == null ? null : Number(item.size_bytes),
+          item.content_type,
+          item.mode,
+          item.link_target,
+          item.object_key,
+          item.object_etag,
+          item.object_version_id,
+          item.chunk_size_bytes == null ? null : Number(item.chunk_size_bytes),
+          item.chunks ? JSON.stringify(item.chunks) : null,
+          createdAt,
+        ]);
+        const keys = new Set<string>();
+        if (item.object_key) keys.add(item.object_key);
+        for (const chunk of item.chunks ?? []) {
+          if (typeof chunk.key === "string") keys.add(chunk.key);
+        }
+        for (const key of keys) {
+          await client.query(`
+            INSERT INTO supadrive_blobs (file_space_id, object_key, content_sha256, size_bytes, ref_count, created_at)
+            VALUES ($1, $2, NULL, $3, 1, $4)
+            ON CONFLICT (file_space_id, object_key) DO UPDATE SET ref_count = supadrive_blobs.ref_count + 1
+          `, [item.file_space_id, key, item.object_key === key && item.size_bytes != null ? Number(item.size_bytes) : 0, createdAt]);
+        }
+      }
+    },
+  },
+  {
+    id: "023_encryption_and_byo_storage",
+    sql: [
+      `
+      ALTER TABLE supadrive_file_spaces
+        ADD COLUMN encryption_mode text NOT NULL DEFAULT 'none' CHECK (encryption_mode IN ('none', 'managed_kms', 'client_e2ee')),
+        ADD COLUMN kms_key_arn text,
+        ADD COLUMN wrapped_dek text,
+        ADD COLUMN dek_version integer NOT NULL DEFAULT 1
+      `,
+      `
+      ALTER TABLE supadrive_file_space_items
+        ADD COLUMN encrypted boolean NOT NULL DEFAULT false,
+        ADD COLUMN encryption_iv text
+      `,
+      `
+      ALTER TABLE supadrive_file_versions
+        ADD COLUMN encrypted boolean NOT NULL DEFAULT false,
+        ADD COLUMN encryption_iv text
+      `,
+      `
+      ALTER TABLE supadrive_storage_locations
+        ADD COLUMN access_key_id_enc text,
+        ADD COLUMN secret_access_key_enc text,
+        ADD COLUMN iam_role_arn text,
+        ADD COLUMN kms_key_arn text,
+        ADD COLUMN is_custom boolean NOT NULL DEFAULT false,
+        ADD COLUMN updated_at timestamptz
+      `,
+    ],
+  },
+  {
+    id: "024_slabs_and_e2ee_client",
+    sql: [
+      `
+      ALTER TABLE supadrive_file_space_items
+        ADD COLUMN slab_offset bigint,
+        ADD COLUMN slab_length bigint
+      `,
+      `
+      ALTER TABLE supadrive_file_versions
+        ADD COLUMN slab_offset bigint,
+        ADD COLUMN slab_length bigint
+      `,
+    ],
+  },
+  {
+    id: "025_dek_rotation_and_locks",
+    sql: [
+      `
+      CREATE TABLE supadrive_file_space_keys (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        dek_version integer NOT NULL,
+        wrapped_dek text NOT NULL,
+        kms_key_arn text,
+        created_at timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (file_space_id, dek_version)
+      )
+      `,
+      `
+      INSERT INTO supadrive_file_space_keys (file_space_id, dek_version, wrapped_dek, kms_key_arn, created_at)
+      SELECT id, dek_version, wrapped_dek, kms_key_arn, created_at
+      FROM supadrive_file_spaces
+      WHERE wrapped_dek IS NOT NULL
+      ON CONFLICT DO NOTHING
+      `,
+      "ALTER TABLE supadrive_file_space_items ADD COLUMN IF NOT EXISTS dek_version integer",
+      "ALTER TABLE supadrive_file_versions ADD COLUMN IF NOT EXISTS dek_version integer",
+      "ALTER TABLE supadrive_blobs ADD COLUMN IF NOT EXISTS dek_version integer",
+      `
+      CREATE TABLE supadrive_file_locks (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        branch_id text NOT NULL,
+        item_id text NOT NULL,
+        owner_id text NOT NULL,
+        lock_type text NOT NULL CHECK (lock_type IN ('read', 'write')),
+        range_start bigint NOT NULL DEFAULT 0,
+        range_end bigint NOT NULL DEFAULT -1,
+        expires_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (file_space_id, branch_id, item_id, owner_id)
+      )
+      `,
+      "CREATE INDEX supadrive_file_locks_active_idx ON supadrive_file_locks (file_space_id, branch_id, item_id, expires_at)",
+    ],
+  },
+  {
+    id: "026_spacefs_parity",
+    sql: [
+      "ALTER TABLE supadrive_access_keys ALTER COLUMN file_space_id DROP NOT NULL",
+      "ALTER TABLE supadrive_access_keys ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false",
+      "ALTER TABLE supadrive_access_keys ADD COLUMN IF NOT EXISTS parent_key_id text",
+      "ALTER TABLE supadrive_access_keys ADD COLUMN IF NOT EXISTS owner_type text NOT NULL DEFAULT 'user'",
+      "CREATE INDEX IF NOT EXISTS supadrive_access_keys_parent_idx ON supadrive_access_keys (parent_key_id)",
+      "ALTER TABLE supadrive_file_space_items ADD COLUMN IF NOT EXISTS inode_id text",
+      "CREATE INDEX IF NOT EXISTS supadrive_file_space_items_inode_idx ON supadrive_file_space_items (file_space_id, branch_id, inode_id)",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS storage_class text NOT NULL DEFAULT 'multi-zone'",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS region text",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS e2ee_owner_fingerprint text",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS e2ee_signing_public_key text",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS e2ee_signing_generation integer NOT NULL DEFAULT 1",
+      `
+      CREATE TABLE supadrive_e2ee_devices (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        device_fingerprint text NOT NULL,
+        public_key_base64 text NOT NULL,
+        wrapped_drive_key text,
+        status text NOT NULL CHECK (status IN ('pending', 'granted', 'revoked')),
+        access text NOT NULL CHECK (access IN ('read', 'write')),
+        signing_generation integer NOT NULL DEFAULT 1,
+        requested_by text REFERENCES supadrive_users(id),
+        granted_by text REFERENCES supadrive_users(id),
+        created_at timestamptz NOT NULL DEFAULT NOW(),
+        updated_at timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (file_space_id, device_fingerprint)
+      )
+      `,
+    ],
   },
 ];
 

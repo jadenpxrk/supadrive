@@ -1,18 +1,24 @@
 # Supadrive
 
-Supadrive mounts cloud object storage as a normal folder on your Mac.
+Supadrive is a shared POSIX filesystem backed by S3-compatible object storage (Cloudflare R2, Amazon S3).
 
 ![Supadrive desktop app](.github/assets/app-preview.png)
 
-Your files show up in Finder at `/Volumes/<space-name>` with their real sizes, but take
-0 bytes on disk. When an app opens a file, Supadrive fetches only the byte ranges the app
-reads, so large files open without a full download. Files are stored in Cloudflare R2.
+Files appear with their real sizes and take 0 bytes on disk until read or pinned. Clients fetch only the byte ranges an app reads, so large files open without a full download.
 
-It uses Apple's FSKit, so there's no kernel extension or macFUSE to install.
-Requires macOS 26 or later.
+Platforms: macOS 26+ (Apple FSKit, mounted at `/Volumes/<space-name>`) and Linux (pure-Go read-write FUSE CLI). Windows (WinFsp), iOS, and Android remain experimental and in progress.
 
-**Status:** early. macOS is the main platform. Windows (WinFsp), iOS, and Android are in
-progress and not ready for real use.
+## Capabilities
+
+- On-demand byte-range streaming directly from S3-compatible object storage
+- HTTPS Files API for environments without FUSE
+- Scoped, expiring, revocable access keys per drive or branch
+- O(1) copy-on-write branching and landing with conflict checking
+- Fine-grained file version history and revert
+- Envelope encryption (managed local key or optional AWS KMS)
+- Team bring-your-own bucket configuration
+- Electron desktop app for spaces, branches, keys, versions, storage, and pinning
+- Benchmark harness in `runtime/cmd/supadrive-bench` and `runtime/bench/compile-bench.sh`
 
 ## Repository
 
@@ -20,10 +26,10 @@ progress and not ready for real use.
 |---|---|
 | `apps/desktop` | Electron desktop app |
 | `apps/macos` | Native macOS parts: FSKit extension, host app, Finder Sync |
-| `apps/api` | TypeScript API for accounts, workspaces, and storage access |
+| `apps/api` | TypeScript API for accounts, workspaces, files, branches, keys, and storage config |
 | `apps/landing` | Website at supadrive.app |
-| `apps/ios`, `apps/android` | Mobile clients (early) |
-| `runtime` | Go filesystem, sync, and storage code |
+| `apps/ios`, `apps/android` | Mobile clients (experimental) |
+| `runtime` | Go filesystem, sync, Linux FUSE CLI, storage, and benchmark code |
 | `packages` | Shared UI components and config |
 | `infra` | AWS CDK infrastructure |
 
@@ -47,4 +53,11 @@ pnpm test
 go -C runtime test ./...
 ```
 
-Or run everything at once with `./scripts/agent/verify --full`.
+Run benchmarks with:
+
+```sh
+go -C runtime run ./cmd/supadrive-bench --dir /mnt/workspace --files 200 --threads 8 --size 4096
+./runtime/bench/compile-bench.sh /mnt/workspace 20
+```
+
+Or run all repository checks at once with `./scripts/agent/verify --full`.

@@ -16,7 +16,7 @@ export const storageGrantRequestSchema = z.object({
   teamID: idSchema,
   workspaceID: idSchema,
   fileSpaceID: idSchema,
-  deviceID: z.string().trim().min(1).max(512),
+  deviceID: z.string().trim().min(1).max(512).optional(),
   target: storageGrantTargetSchema.default("object"),
   operation: storageGrantOperationSchema,
   relativePath: storageGrantRelativePathSchema.optional(),

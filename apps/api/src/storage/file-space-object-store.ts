@@ -1,9 +1,12 @@
+import type { ObjectStoreCredentials } from "./object-store-client.js";
+
 export type VerifyUploadedObjectInput = {
   bucket: string;
   region: string;
   endpointURL?: string;
   objectKey: string;
   expectedSizeBytes: number;
+  credentials?: ObjectStoreCredentials;
 };
 
 export type DeleteObjectInput = {
@@ -12,11 +15,17 @@ export type DeleteObjectInput = {
   endpointURL?: string;
   objectKey: string;
   versionID?: string;
+  credentials?: ObjectStoreCredentials;
 };
 
 export type ObjectIdentity = {
   etag: string;
   versionID?: string;
+};
+
+export type PutObjectInput = DeleteObjectInput & {
+  body: Uint8Array;
+  contentType?: string;
 };
 
 export type PutControlManifestInput = {
@@ -26,10 +35,12 @@ export type PutControlManifestInput = {
   objectKey: string;
   body: string;
   revision: number;
+  credentials?: ObjectStoreCredentials;
 };
 
 export type FileSpaceObjectStore = {
   getObject(input: DeleteObjectInput): Promise<Uint8Array | null>;
+  putObject(input: PutObjectInput): Promise<ObjectIdentity>;
   getThumbnail(input: DeleteObjectInput): Promise<Uint8Array | null>;
   putThumbnail(input: DeleteObjectInput & { body: Uint8Array }): Promise<void>;
   deleteObject(input: DeleteObjectInput): Promise<void>;
@@ -44,6 +55,7 @@ export type FileSpaceObjectStore = {
 
 export class UnconfiguredFileSpaceObjectStore implements FileSpaceObjectStore {
   async getObject(): Promise<Uint8Array | null> { throw new Error("filespace object store is not configured"); }
+  async putObject(): Promise<ObjectIdentity> { throw new Error("filespace object store is not configured"); }
   async getThumbnail(): Promise<Uint8Array | null> { throw new Error("filespace object store is not configured"); }
   async putThumbnail(): Promise<void> { throw new Error("filespace object store is not configured"); }
   async deleteObject(): Promise<void> {

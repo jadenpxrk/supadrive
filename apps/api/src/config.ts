@@ -13,6 +13,28 @@ export type ApiConfig = {
   openAI?: OpenAIConfig;
   storage: StorageConfig;
   fileProviderPush: FileProviderPushConfig;
+  masterKeyBase64?: string;
+  kms?: KmsConfig;
+  regions?: RegionConfig;
+};
+
+export type RegionConfig = {
+  multiZone: string[];
+  highPerformance: string[];
+};
+
+export const defaultRegions: RegionConfig = {
+  multiZone: ["us-east-1", "us-west-2", "eu-west-1", "ap-southeast-2"],
+  highPerformance: ["us-east-1", "us-west-2"],
+};
+
+export type KmsConfig = {
+  region?: string;
+  accessKeyID?: string;
+  secretAccessKey?: string;
+  sessionToken?: string;
+  endpointURL?: string;
+  defaultKeyArn?: string;
 };
 
 export type EmailConfig = {
@@ -37,6 +59,7 @@ export type StorageConfig = {
   prefix: string;
   accessKeyID?: string;
   secretAccessKey?: string;
+  sessionToken?: string;
 };
 
 export type FileProviderPushConfig = {
@@ -77,6 +100,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       prefix: env.SUPADRIVE_STORAGE_PREFIX ?? "tenants",
       accessKeyID: env.SUPADRIVE_STORAGE_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID,
       secretAccessKey: env.SUPADRIVE_STORAGE_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY,
+      sessionToken: env.SUPADRIVE_STORAGE_SESSION_TOKEN ?? (env.SUPADRIVE_STORAGE_ACCESS_KEY_ID ? undefined : env.AWS_SESSION_TOKEN),
     },
     fileProviderPush: {
       keyID: env.SUPADRIVE_APNS_KEY_ID,
@@ -85,6 +109,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
         ? Buffer.from(env.SUPADRIVE_APNS_PRIVATE_KEY_BASE64, "base64").toString("utf8")
         : undefined,
       bundleID: env.SUPADRIVE_IOS_BUNDLE_ID ?? "app.supadrive.mobile",
+    },
+    masterKeyBase64: env.SUPADRIVE_MASTER_KEY_BASE64,
+    kms: {
+      region: env.SUPADRIVE_KMS_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION,
+      accessKeyID: env.SUPADRIVE_KMS_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: env.SUPADRIVE_KMS_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY,
+      sessionToken: env.SUPADRIVE_KMS_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN,
+      endpointURL: env.SUPADRIVE_KMS_ENDPOINT_URL,
+      defaultKeyArn: env.AWS_KMS_KEY_ARN,
+    },
+    regions: {
+      multiZone: parseList(env.SUPADRIVE_MULTI_ZONE_REGIONS, defaultRegions.multiZone),
+      highPerformance: parseList(env.SUPADRIVE_HIGH_PERFORMANCE_REGIONS, defaultRegions.highPerformance),
     },
   };
   validateConfig(config);
@@ -103,6 +140,11 @@ function parseEmailList(value: string | undefined): string[] {
     .split(",")
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean))];
+}
+
+function parseList(value: string | undefined, fallback: string[]): string[] {
+  const items = [...new Set((value ?? "").split(",").map((item) => item.trim()).filter(Boolean))];
+  return items.length > 0 ? items : fallback;
 }
 
 function parseInteger(value: string | undefined, fallback: number): number {

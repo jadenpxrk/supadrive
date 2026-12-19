@@ -1,15 +1,24 @@
 import type {
+  BackendAccessKeySummary,
   BackendAISearchResponse,
+  BackendBranchSummary,
+  BackendCreatedAccessKey,
   BackendCreateFilespaceResponse,
   BackendCreateTeamResponse,
+  BackendEncryptionKeyRotation,
+  BackendEncryptionMode,
   BackendFileSpaceItems,
   BackendFileSpaceTrash,
+  BackendFileVersionsResponse,
   BackendItemGrant,
   BackendItemLink,
+  BackendLandBranchResult,
   BackendLoginResponse,
+  BackendRevertFileResult,
   BackendTeamDirectory,
   BackendTeamInvite,
   BackendTeamState,
+  BackendTeamStorageConfig,
 } from "../shared/backend-types";
 
 type JsonObject = Record<string, unknown>;
@@ -80,11 +89,19 @@ export class AccountService {
     return this.get(`/v1/teams/${encodeURIComponent(teamID)}`, token);
   }
 
-  async createFilespace(teamID: string, workspaceID: string, name: string, token: string, deviceID: string): Promise<BackendCreateFilespaceResponse> {
-    return this.post(`/v1/teams/${encodeURIComponent(teamID)}/workspaces/${encodeURIComponent(workspaceID)}/file-spaces`, {
-      name,
-      deviceID,
-    }, token);
+  async createFilespace(
+    teamID: string,
+    workspaceID: string,
+    name: string,
+    token: string,
+    deviceID: string,
+    options?: {
+      caseSensitive?: boolean;
+      encryptionMode?: BackendEncryptionMode;
+      kmsKeyArn?: string;
+    },
+  ): Promise<BackendCreateFilespaceResponse> {
+    return this.post(`/v1/teams/${encodeURIComponent(teamID)}/workspaces/${encodeURIComponent(workspaceID)}/file-spaces`, { name, deviceID, ...options }, token);
   }
 
   async deleteFilespace(
@@ -188,6 +205,117 @@ export class AccountService {
 
   async createFileSpaceItemLink(teamID: string, workspaceID: string, fileSpaceID: string, itemID: string, token: string): Promise<BackendItemLink> {
     return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/items/${encodeURIComponent(itemID)}/links`, {}, token);
+  }
+
+  async listAccessKeys(teamID: string, workspaceID: string, fileSpaceID: string, token: string): Promise<{ keys: BackendAccessKeySummary[] }> {
+    return this.get(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/keys`, token);
+  }
+
+  async createAccessKey(
+    teamID: string,
+    workspaceID: string,
+    fileSpaceID: string,
+    body: { name: string; access: "read" | "write"; branchID?: string; expiresInSeconds?: number },
+    token: string,
+  ): Promise<BackendCreatedAccessKey> {
+    return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/keys`, body, token);
+  }
+
+  async revokeAccessKey(teamID: string, workspaceID: string, fileSpaceID: string, keyID: string, token: string): Promise<void> {
+    await this.send("DELETE", `${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/keys/${encodeURIComponent(keyID)}`, undefined, token);
+  }
+
+  async listBranches(teamID: string, workspaceID: string, fileSpaceID: string, token: string): Promise<{ branches: BackendBranchSummary[] }> {
+    return this.get(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/branches`, token);
+  }
+
+  async createBranch(
+    teamID: string,
+    workspaceID: string,
+    fileSpaceID: string,
+    body: { name: string; fromBranch?: string },
+    token: string,
+  ): Promise<BackendBranchSummary> {
+    return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/branches`, body, token);
+  }
+
+  async landBranch(
+    teamID: string,
+    workspaceID: string,
+    fileSpaceID: string,
+    branchID: string,
+    body: { targetBranch?: string; strategy?: "fail" | "source_wins" },
+    token: string,
+  ): Promise<BackendLandBranchResult> {
+    return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/branches/${encodeURIComponent(branchID)}/land`, body, token);
+  }
+
+  async deleteBranch(teamID: string, workspaceID: string, fileSpaceID: string, branchID: string, token: string): Promise<void> {
+    await this.send("DELETE", `${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/branches/${encodeURIComponent(branchID)}`, undefined, token);
+  }
+
+  async listFileVersions(
+    teamID: string,
+    workspaceID: string,
+    fileSpaceID: string,
+    itemID: string,
+    token: string,
+    query?: { branch?: string; limit?: number },
+  ): Promise<BackendFileVersionsResponse> {
+    const params = new URLSearchParams();
+    if (query?.branch) {
+      params.set("branch", query.branch);
+    }
+    if (query?.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return this.get(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/items/${encodeURIComponent(itemID)}/versions${suffix}`, token);
+  }
+
+  async revertFileVersion(
+    teamID: string,
+    workspaceID: string,
+    fileSpaceID: string,
+    itemID: string,
+    body: { version: number; branch?: string },
+    token: string,
+  ): Promise<BackendRevertFileResult> {
+    return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/items/${encodeURIComponent(itemID)}/revert`, body, token);
+  }
+
+  async rotateFileSpaceEncryptionKey(
+    teamID: string,
+    workspaceID: string,
+    fileSpaceID: string,
+    token: string,
+  ): Promise<BackendEncryptionKeyRotation> {
+    return this.post(`${this.fileSpacePath(teamID, workspaceID, fileSpaceID)}/encryption/rotate`, {}, token);
+  }
+
+  async getTeamStorage(teamID: string, token: string): Promise<BackendTeamStorageConfig> {
+    return this.get(`/v1/teams/${encodeURIComponent(teamID)}/storage`, token);
+  }
+
+  async updateTeamStorage(
+    teamID: string,
+    body: {
+      bucket: string;
+      region: string;
+      endpointURL?: string;
+      prefix?: string;
+      accessKeyID?: string;
+      secretAccessKey?: string;
+      iamRoleArn?: string;
+      kmsKeyArn?: string;
+    },
+    token: string,
+  ): Promise<BackendTeamStorageConfig> {
+    return this.send("PUT", `/v1/teams/${encodeURIComponent(teamID)}/storage`, body, token);
+  }
+
+  async resetTeamStorage(teamID: string, token: string): Promise<BackendTeamStorageConfig> {
+    return this.send("DELETE", `/v1/teams/${encodeURIComponent(teamID)}/storage`, undefined, token);
   }
 
   async searchFileSpace(

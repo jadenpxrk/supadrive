@@ -1,4 +1,13 @@
-import { IconCreditCard as CreditCard, IconDatabase as HardDrive, IconKeyboard as Keyboard, IconSettings as Settings, IconUser as User, IconUsers as Users } from "@tabler/icons-react";
+import {
+  IconCreditCard as CreditCard,
+  IconDatabase as HardDrive,
+  IconKey as Key,
+  IconKeyboard as Keyboard,
+  IconServer as Server,
+  IconSettings as Settings,
+  IconUser as User,
+  IconUsers as Users,
+} from "@tabler/icons-react";
 
 import type {
   SupadriveFolderStatus,
@@ -20,7 +29,7 @@ export type ProductResources = {
   uploadStatus: UploadStatus;
 };
 
-export type SettingsSection = "overview" | "account" | "preferences" | "filespace" | "keyboard" | "members" | "plan";
+export type SettingsSection = "overview" | "account" | "preferences" | "filespace" | "keys" | "storage" | "keyboard" | "members" | "plan";
 
 export type AppPage = "login" | "setup-workspace" | "setup-filespace" | "setup-dashboard" | "mounted" | "settings" | "spaces";
 
@@ -33,7 +42,7 @@ export const personalSettingsNavigation: Array<{
 ];
 
 export const organizationSettingsNavigation: Array<{
-  id: Extract<SettingsSection, "account" | "members" | "plan" | "filespace" | "keyboard">;
+  id: Extract<SettingsSection, "account" | "members" | "plan" | "filespace" | "keys" | "storage" | "keyboard">;
   label: string;
   icon: typeof User;
 }> = [
@@ -41,6 +50,8 @@ export const organizationSettingsNavigation: Array<{
   { id: "members", label: "Members", icon: Users },
   { id: "plan", label: "Plan", icon: CreditCard },
   { id: "filespace", label: "Spaces", icon: HardDrive },
+  { id: "keys", label: "Access Keys", icon: Key },
+  { id: "storage", label: "Storage", icon: Server },
   { id: "keyboard", label: "Keyboard", icon: Keyboard },
 ];
 
@@ -52,6 +63,8 @@ export function isSettingsSection(value: string): value is SettingsSection {
     || value === "account"
     || value === "preferences"
     || value === "filespace"
+    || value === "keys"
+    || value === "storage"
     || value === "keyboard"
     || value === "members"
     || value === "plan"

@@ -1,17 +1,31 @@
 import type {
+  AccessKeySummary,
+  BranchSummary,
+  CreateAccessKeyInput,
+  CreateBranchInput,
   CreateFilespaceInput,
+  CreatedAccessKey,
   CancelFilespaceDeletionInput,
   DeleteFilespaceInput,
   CreateWorkspaceInput,
+  EncryptionKeyRotation,
+  FileVersionsResult,
   InviteMemberInput,
+  LandBranchInput,
+  LandBranchResult,
+  ListFileVersionsInput,
   LoginCodeResult,
   ProductFeatureFlags,
   ProductFilespace,
   ProductFilespaceList,
   ProductSession,
   ProductWorkspace,
+  RevertFileVersionInput,
+  RevertFileVersionResult,
   SelectFilespaceInput,
   SetMemberAccessInput,
+  TeamStorageConfig,
+  UpdateTeamStorageInput,
   WorkspaceDirectory,
   WorkspaceInvite,
   WorkspaceRole,
@@ -36,7 +50,7 @@ import {
   stopFolderConnectionMonitor,
   waitForFolderPrepare,
 } from "./folder-session";
-import { registerHandle, requireSignedInTeam } from "./ipc-helpers";
+import { registerHandle, requireSignedInTeam, resolveSpaceItemID } from "./ipc-helpers";
 import { registerFolderIpc } from "./ipc-folder";
 import { registerPrefsIpc } from "./ipc-prefs";
 
@@ -146,7 +160,19 @@ export function registerIpc(): void {
     if (!stored.teamID || !stored.sessionToken) {
       throw new Error("Create a workspace before creating a filespace.");
     }
-    const created = await runtime.accountService.createFilespace(stored.teamID, input.workspaceID, input.name.trim(), stored.sessionToken, runtime.deviceID);
+    const trimmedKmsKeyArn = input.kmsKeyArn?.trim();
+    const created = await runtime.accountService.createFilespace(
+      stored.teamID,
+      input.workspaceID,
+      input.name.trim(),
+      stored.sessionToken,
+      runtime.deviceID,
+      {
+        ...(input.caseSensitive === undefined ? {} : { caseSensitive: input.caseSensitive }),
+        ...(input.encryptionMode === undefined ? {} : { encryptionMode: input.encryptionMode }),
+        ...(trimmedKmsKeyArn ? { kmsKeyArn: trimmedKmsKeyArn } : {}),
+      },
+    );
     const ids = appConfigIDs(created.appConfig);
     await runtime.sessionStore.setFilespace(ids.filespaceID ?? created.fileSpace.id, created.appConfig);
     return mapCreatedFilespace(created);
@@ -358,6 +384,246 @@ export function registerIpc(): void {
   registerHandle("supadrive:setMemberAccess", async (_event, input: SetMemberAccessInput): Promise<void> => {
     const stored = requireSignedInTeam();
     await runtime.accountService.setFileSpaceGrant(stored.teamID, input.fileSpaceID, input.userID, input.access, stored.sessionToken);
+  });
+
+  async function resolveFilespaceScope(filespaceID: string): Promise<{
+    teamID: string;
+    workspaceID: string;
+    fileSpaceID: string;
+    sessionToken: string;
+  }> {
+    if (!filespaceID || typeof filespaceID !== "string") {
+      throw new Error("Choose a Space first.");
+    }
+    const stored = runtime.sessionStore.get();
+    if (!stored.teamID || !stored.sessionToken) {
+      throw new Error("Sign in before managing this Space.");
+    }
+    if (stored.filespaceID === filespaceID && (stored.appConfig?.workspaceID ?? stored.workspaceID)) {
+      return {
+        teamID: stored.teamID,
+        workspaceID: (stored.appConfig?.workspaceID ?? stored.workspaceID)!,
+        fileSpaceID: filespaceID,
+        sessionToken: stored.sessionToken,
+      };
+    }
+    const state = await runtime.accountService.teamState(stored.teamID, stored.sessionToken);
+    const filespace = state.fileSpaces.find((candidate) => candidate.id === filespaceID);
+    if (!filespace) {
+      throw new Error("This Space is no longer available.");
+    }
+    return {
+      teamID: stored.teamID,
+      workspaceID: filespace.workspaceID,
+      fileSpaceID: filespace.id,
+      sessionToken: stored.sessionToken,
+    };
+  }
+
+  registerHandle("supadrive:listAccessKeys", async (_event, filespaceID: string): Promise<AccessKeySummary[]> => {
+    const scope = await resolveFilespaceScope(filespaceID);
+    const result = await runtime.accountService.listAccessKeys(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      scope.sessionToken,
+    );
+    return result.keys;
+  });
+
+  registerHandle("supadrive:createAccessKey", async (_event, input: CreateAccessKeyInput): Promise<CreatedAccessKey> => {
+    const name = input?.name?.trim();
+    if (!name) {
+      throw new Error("Enter a name for the access key.");
+    }
+    const scope = await resolveFilespaceScope(input.filespaceID);
+    const branchID = input.branchID?.trim();
+    return runtime.accountService.createAccessKey(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      {
+        name,
+        access: input.access,
+        ...(branchID ? { branchID } : {}),
+        ...(input.expiresInSeconds === undefined ? {} : { expiresInSeconds: input.expiresInSeconds }),
+      },
+      scope.sessionToken,
+    );
+  });
+
+  registerHandle("supadrive:revokeAccessKey", async (_event, filespaceID: string, keyID: string): Promise<void> => {
+    if (!keyID || typeof keyID !== "string") {
+      throw new Error("Choose an access key to revoke.");
+    }
+    const scope = await resolveFilespaceScope(filespaceID);
+    await runtime.accountService.revokeAccessKey(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      keyID,
+      scope.sessionToken,
+    );
+  });
+
+  registerHandle("supadrive:listBranches", async (_event, filespaceID: string): Promise<BranchSummary[]> => {
+    const scope = await resolveFilespaceScope(filespaceID);
+    const result = await runtime.accountService.listBranches(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      scope.sessionToken,
+    );
+    return result.branches;
+  });
+
+  registerHandle("supadrive:createBranch", async (_event, input: CreateBranchInput): Promise<BranchSummary> => {
+    const name = input?.name?.trim();
+    if (!name) {
+      throw new Error("Enter a branch name.");
+    }
+    const scope = await resolveFilespaceScope(input.filespaceID);
+    const fromBranch = input.fromBranch?.trim();
+    return runtime.accountService.createBranch(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      { name, ...(fromBranch ? { fromBranch } : {}) },
+      scope.sessionToken,
+    );
+  });
+
+  registerHandle("supadrive:landBranch", async (_event, input: LandBranchInput): Promise<LandBranchResult> => {
+    if (!input?.branchID || typeof input.branchID !== "string") {
+      throw new Error("Choose a branch to land.");
+    }
+    const scope = await resolveFilespaceScope(input.filespaceID);
+    const targetBranch = input.targetBranch?.trim();
+    return runtime.accountService.landBranch(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      input.branchID,
+      {
+        ...(targetBranch ? { targetBranch } : {}),
+        ...(input.strategy ? { strategy: input.strategy } : {}),
+      },
+      scope.sessionToken,
+    );
+  });
+
+  registerHandle("supadrive:deleteBranch", async (_event, filespaceID: string, branchID: string): Promise<void> => {
+    if (!branchID || typeof branchID !== "string") {
+      throw new Error("Choose a branch to delete.");
+    }
+    const scope = await resolveFilespaceScope(filespaceID);
+    await runtime.accountService.deleteBranch(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      branchID,
+      scope.sessionToken,
+    );
+  });
+
+  registerHandle("supadrive:listFileVersions", async (_event, input: ListFileVersionsInput): Promise<FileVersionsResult> => {
+    if (!input?.itemID || typeof input.itemID !== "string") {
+      throw new Error("Choose a file to inspect.");
+    }
+    const scope = await resolveFilespaceScope(input.filespaceID);
+    const itemID = input.itemID.startsWith("/") ? await resolveSpaceItemID(scope, input.itemID) : input.itemID;
+    const branch = input.branch?.trim();
+    const response = await runtime.accountService.listFileVersions(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      itemID,
+      scope.sessionToken,
+      {
+        ...(branch ? { branch } : {}),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+      },
+    );
+    return {
+      itemID: response.itemID,
+      branchID: response.branchID,
+      versions: response.versions.map(({ parentItemID: _parentItemID, ...entry }) => entry),
+    };
+  });
+
+  registerHandle("supadrive:revertFileVersion", async (_event, input: RevertFileVersionInput): Promise<RevertFileVersionResult> => {
+    if (!input?.itemID || typeof input.itemID !== "string") {
+      throw new Error("Choose a file to revert.");
+    }
+    if (!Number.isInteger(input.version) || input.version < 1) {
+      throw new Error("Choose a valid version number.");
+    }
+    const scope = await resolveFilespaceScope(input.filespaceID);
+    const itemID = input.itemID.startsWith("/") ? await resolveSpaceItemID(scope, input.itemID) : input.itemID;
+    const branch = input.branch?.trim();
+    const result = await runtime.accountService.revertFileVersion(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      itemID,
+      { version: input.version, ...(branch ? { branch } : {}) },
+      scope.sessionToken,
+    );
+    return {
+      status: result.status,
+      revision: result.revision,
+      itemID: result.item.id,
+      ...(result.item.version === undefined ? {} : { version: result.item.version }),
+    };
+  });
+
+  registerHandle("supadrive:rotate-encryption-key", async (_event, filespaceID: string): Promise<EncryptionKeyRotation> => {
+    const scope = await resolveFilespaceScope(filespaceID);
+    return runtime.accountService.rotateFileSpaceEncryptionKey(
+      scope.teamID,
+      scope.workspaceID,
+      scope.fileSpaceID,
+      scope.sessionToken,
+    );
+  });
+
+  registerHandle("supadrive:getTeamStorage", async (): Promise<TeamStorageConfig> => {
+    const stored = requireSignedInTeam("Sign in before viewing storage settings.");
+    return runtime.accountService.getTeamStorage(stored.teamID, stored.sessionToken);
+  });
+
+  registerHandle("supadrive:updateTeamStorage", async (_event, input: UpdateTeamStorageInput): Promise<TeamStorageConfig> => {
+    const stored = requireSignedInTeam("Sign in before updating storage settings.");
+    const bucket = input?.bucket?.trim();
+    const region = input?.region?.trim();
+    if (!bucket || !region) {
+      throw new Error("Bucket and region are required.");
+    }
+    const endpointURL = input.endpointURL?.trim();
+    const prefix = input.prefix?.trim();
+    const accessKeyID = input.accessKeyID?.trim();
+    const secretAccessKey = input.secretAccessKey?.trim();
+    const iamRoleArn = input.iamRoleArn?.trim();
+    const kmsKeyArn = input.kmsKeyArn?.trim();
+    return runtime.accountService.updateTeamStorage(
+      stored.teamID,
+      {
+        bucket,
+        region,
+        ...(endpointURL ? { endpointURL } : {}),
+        ...(prefix !== undefined ? { prefix: prefix || "tenants" } : {}),
+        ...(accessKeyID ? { accessKeyID } : {}),
+        ...(secretAccessKey ? { secretAccessKey } : {}),
+        ...(iamRoleArn ? { iamRoleArn } : {}),
+        ...(kmsKeyArn ? { kmsKeyArn } : {}),
+      },
+      stored.sessionToken,
+    );
+  });
+
+  registerHandle("supadrive:resetTeamStorage", async (): Promise<TeamStorageConfig> => {
+    const stored = requireSignedInTeam("Sign in before resetting storage settings.");
+    return runtime.accountService.resetTeamStorage(stored.teamID, stored.sessionToken);
   });
   registerFolderIpc();
   registerPrefsIpc();

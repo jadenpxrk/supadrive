@@ -1,16 +1,29 @@
 import { randomUUID } from "crypto";
 
+import type { AccessKeySummary } from "../contracts/access-keys.js";
 import type {
+  EncryptionMode,
+  StorageClass,
   FileSpace,
+  GrantedFileSpaceAccess,
   Team,
   TeamRole,
   User,
   Workspace,
 } from "../contracts/account.js";
+import type { BranchSummary, FileVersionEntry } from "../contracts/branches.js";
+import type { FileLockRecord, FileLockType } from "../contracts/files-api.js";
 import type { FileSpaceChange, FileSpaceItem } from "../contracts/files.js";
 import type { Queryable } from "../db/postgres.js";
 import { joinPrefix, type SessionRecord, type StorageDefaults } from "./account-store.js";
-import { FileSpaceConflictError, isWholeFileCreateUpload, pendingUploadObjectKeys, type CommittedItemMutation, type PendingFileUpload, type UploadingItemMutation } from "./file-space-store.js";
+import {
+  branchAncestorChain,
+  collectItemObjectKeys,
+  isItemNeededByActiveChildBranches,
+  resolveEffectiveItems,
+  type BranchTombstone,
+} from "./branch-logic.js";
+import { DEFAULT_BRANCH_ID, FileSpaceConflictError, isWholeFileCreateUpload, itemNameKey, pendingUploadObjectKeys, type CommittedItemMutation, type PendingFileUpload, type UploadingItemMutation } from "./file-space-store.js";
 
 export type UserRow = {
   id: string;
@@ -46,12 +59,60 @@ export type FileSpaceRow = {
   team_id: string;
   workspace_id: string;
   name: string;
+  case_sensitive: boolean;
+  encryption_mode: EncryptionMode;
+  kms_key_arn: string | null;
+  dek_version: number | string;
+  storage_class?: StorageClass | null;
+  region?: string | null;
   created_by: string;
   created_at: Date | string;
   purge_at: Date | string | null;
 };
 
-export const fileSpaceColumns = "id, team_id, workspace_id, name, created_by, created_at, purge_at";
+export const fileSpaceColumns = "id, team_id, workspace_id, name, case_sensitive, encryption_mode, kms_key_arn, dek_version, storage_class, region, created_by, created_at, purge_at";
+
+export type AccessKeyRow = {
+  id: string;
+  team_id: string;
+  workspace_id: string;
+  file_space_id: string | null;
+  is_admin: boolean | null;
+  parent_key_id: string | null;
+  owner_type: "user" | "workspace" | null;
+  branch_id: string | null;
+  name: string;
+  key_prefix: string;
+  access: GrantedFileSpaceAccess;
+  created_by: string;
+  created_at: Date | string;
+  expires_at: Date | string | null;
+  revoked_at: Date | string | null;
+  last_used_at: Date | string | null;
+};
+
+export const accessKeyColumns = `id, team_id, workspace_id, file_space_id, branch_id, name, key_prefix,
+  access, is_admin, parent_key_id, owner_type, created_by, created_at, expires_at, revoked_at, last_used_at`;
+
+export function accessKeyFromRow(row: AccessKeyRow): AccessKeySummary {
+  return {
+    id: row.id,
+    teamID: row.team_id,
+    workspaceID: row.workspace_id,
+    fileSpaceID: row.file_space_id,
+    branchID: row.branch_id,
+    name: row.name,
+    keyPrefix: row.key_prefix,
+    access: row.is_admin ? "admin" : row.access,
+    ownerType: row.owner_type ?? "user",
+    parentKeyID: row.parent_key_id ?? null,
+    createdBy: row.created_by,
+    createdAt: iso(row.created_at),
+    expiresAt: row.expires_at ? iso(row.expires_at) : null,
+    revokedAt: row.revoked_at ? iso(row.revoked_at) : null,
+    lastUsedAt: row.last_used_at ? iso(row.last_used_at) : null,
+  };
+}
 
 export type InviteRow = {
   id: string;
@@ -70,14 +131,23 @@ export type StorageLocationRow = {
   region: string;
   endpoint_url: string | null;
   prefix: string;
+  access_key_id_enc?: string | null;
+  secret_access_key_enc?: string | null;
+  iam_role_arn?: string | null;
+  kms_key_arn?: string | null;
+  is_custom?: boolean;
+  updated_at?: Date | string | null;
 };
 
 export type FileSpaceItemRow = {
   id: string;
   file_space_id: string;
+  branch_id: string;
   parent_item_id: string | null;
-  kind: "file" | "folder";
+  kind: "file" | "folder" | "symlink";
   name: string;
+  mode: number | null;
+  link_target: string | null;
   version: number | string;
   size_bytes: number | string | null;
   content_type: string | null;
@@ -85,6 +155,14 @@ export type FileSpaceItemRow = {
   object_key: string | null;
   object_etag: string | null;
   object_version_id: string | null;
+  content_sha256: string | null;
+  origin_item_id: string | null;
+  inode_id?: string | null;
+  encrypted: boolean;
+  encryption_iv: string | null;
+  dek_version: number | string | null;
+  slab_offset: number | string | null;
+  slab_length: number | string | null;
   chunk_size_bytes: number | string | null;
   source: string | null;
   workspace: string | null;
@@ -96,6 +174,94 @@ export type FileSpaceItemRow = {
   chunks: Array<Record<string, unknown>> | null;
   deleted_at?: Date | string | null;
 };
+
+export const fileSpaceItemColumns = `id, file_space_id, branch_id, parent_item_id, kind, name, mode, link_target, version,
+  size_bytes, content_type, modified_at, object_key, object_etag, object_version_id, content_sha256, origin_item_id, inode_id,
+  encrypted, encryption_iv, dek_version, slab_offset, slab_length, chunk_size_bytes, source, workspace, bucket, region, endpoint, tags, upload_status, chunks, deleted_at`;
+
+export type BranchRow = {
+  file_space_id: string;
+  id: string;
+  parent_branch_id: string | null;
+  base_revision: number | string;
+  head_revision: number | string;
+  created_by: string | null;
+  created_at: Date | string;
+  deleted_at: Date | string | null;
+};
+
+export type FileVersionRow = {
+  id: string;
+  file_space_id: string;
+  branch_id: string;
+  item_id: string;
+  version: number | string;
+  revision: number | string;
+  name: string;
+  parent_item_id: string | null;
+  kind: "file" | "folder" | "symlink";
+  size_bytes: number | string | null;
+  content_type: string | null;
+  mode: number | null;
+  link_target: string | null;
+  object_key: string | null;
+  object_etag: string | null;
+  object_version_id: string | null;
+  content_sha256: string | null;
+  encrypted: boolean;
+  encryption_iv: string | null;
+  dek_version: number | string | null;
+  slab_offset: number | string | null;
+  slab_length: number | string | null;
+  chunk_size_bytes: number | string | null;
+  chunks: Array<Record<string, unknown>> | null;
+  created_at: Date | string;
+};
+
+export const fileVersionColumns = `id, file_space_id, branch_id, item_id, version, revision, name, parent_item_id, kind,
+  size_bytes, content_type, mode, link_target, object_key, object_etag, object_version_id, content_sha256,
+  encrypted, encryption_iv, dek_version, slab_offset, slab_length, chunk_size_bytes, chunks, created_at`;
+
+export function branchFromRow(row: BranchRow): BranchSummary {
+  return {
+    id: row.id,
+    parentBranchID: row.parent_branch_id,
+    baseRevision: Number(row.base_revision),
+    headRevision: Number(row.head_revision),
+    createdBy: row.created_by,
+    createdAt: iso(row.created_at),
+  };
+}
+
+export function fileVersionFromRow(row: FileVersionRow): FileVersionEntry {
+  return {
+    id: row.id,
+    fileSpaceID: row.file_space_id,
+    branchID: row.branch_id,
+    itemID: row.item_id,
+    version: Number(row.version),
+    revision: Number(row.revision),
+    name: row.name,
+    parentItemID: row.parent_item_id,
+    kind: row.kind,
+    ...(row.size_bytes == null ? {} : { sizeBytes: Number(row.size_bytes) }),
+    ...(row.content_type == null ? {} : { contentType: row.content_type }),
+    ...(row.mode == null ? {} : { mode: Number(row.mode) }),
+    ...(row.link_target == null ? {} : { linkTarget: row.link_target }),
+    ...(row.object_key == null ? {} : { objectKey: row.object_key }),
+    ...(row.object_etag == null ? {} : { objectETag: row.object_etag }),
+    ...(row.object_version_id == null ? {} : { objectVersionID: row.object_version_id }),
+    ...(row.content_sha256 == null ? {} : { contentSha256: row.content_sha256 }),
+    ...(row.encrypted ? { encrypted: true } : {}),
+    ...(row.encryption_iv == null ? {} : { encryptionIV: row.encryption_iv }),
+    ...(row.dek_version == null ? {} : { dekVersion: Number(row.dek_version) }),
+    ...(row.slab_offset == null ? {} : { slabOffset: Number(row.slab_offset) }),
+    ...(row.slab_length == null ? {} : { slabLength: Number(row.slab_length) }),
+    ...(row.chunk_size_bytes == null ? {} : { chunkSizeBytes: Number(row.chunk_size_bytes) }),
+    ...(row.chunks == null ? {} : { chunks: row.chunks }),
+    createdAt: iso(row.created_at),
+  };
+}
 
 
 export function prefixedID(prefix: string): string {
@@ -145,6 +311,12 @@ export function fileSpaceFromRow(row: FileSpaceRow): FileSpace {
     teamID: row.team_id,
     workspaceID: row.workspace_id,
     name: row.name,
+    caseSensitive: row.case_sensitive,
+    encryptionMode: row.encryption_mode,
+    kmsKeyArn: row.kms_key_arn,
+    dekVersion: Number(row.dek_version),
+    storageClass: row.storage_class ?? "multi-zone",
+    ...(row.region ? { region: row.region } : {}),
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     ...(row.purge_at ? { purgeAt: iso(row.purge_at) } : {}),
@@ -155,9 +327,12 @@ export function fileSpaceItemFromRow(row: FileSpaceItemRow): FileSpaceItem {
   return {
     id: row.id,
     fileSpaceID: row.file_space_id,
+    branchID: row.branch_id,
     parentItemID: row.parent_item_id,
     kind: row.kind,
     name: row.name,
+    ...(row.mode == null ? {} : { mode: Number(row.mode) }),
+    ...(row.link_target == null ? {} : { linkTarget: row.link_target }),
     version: Number(row.version),
     ...(row.size_bytes == null ? {} : { sizeBytes: Number(row.size_bytes) }),
     ...(row.content_type == null ? {} : { contentType: row.content_type }),
@@ -165,6 +340,14 @@ export function fileSpaceItemFromRow(row: FileSpaceItemRow): FileSpaceItem {
     ...(row.object_key == null ? {} : { objectKey: row.object_key }),
     ...(row.object_etag == null ? {} : { objectETag: row.object_etag }),
     ...(row.object_version_id == null ? {} : { objectVersionID: row.object_version_id }),
+    ...(row.content_sha256 == null ? {} : { contentSha256: row.content_sha256 }),
+    ...(row.origin_item_id == null ? {} : { originItemID: row.origin_item_id }),
+    ...(row.inode_id == null ? {} : { inodeID: row.inode_id }),
+    ...(row.encrypted ? { encrypted: true } : {}),
+    ...(row.encryption_iv == null ? {} : { encryptionIV: row.encryption_iv }),
+    ...(row.dek_version == null ? {} : { dekVersion: Number(row.dek_version) }),
+    ...(row.slab_offset == null ? {} : { slabOffset: Number(row.slab_offset) }),
+    ...(row.slab_length == null ? {} : { slabLength: Number(row.slab_length) }),
     ...(row.chunk_size_bytes == null ? {} : { chunkSizeBytes: Number(row.chunk_size_bytes) }),
     ...(row.source == null ? {} : { source: row.source }),
     ...(row.workspace == null ? {} : { workspace: row.workspace }),
@@ -178,37 +361,391 @@ export function fileSpaceItemFromRow(row: FileSpaceItemRow): FileSpaceItem {
   };
 }
 
-export async function insertFileSpaceItem(client: Queryable, item: FileSpaceItem): Promise<void> {
+export async function insertFileSpaceItem(client: Queryable, item: FileSpaceItem, caseSensitive = false, nameKey?: string): Promise<void> {
   await client.query(`
     INSERT INTO supadrive_file_space_items (
-      id, file_space_id, parent_item_id, kind, name, version, size_bytes,
-      content_type, modified_at, object_key, object_etag, object_version_id, chunk_size_bytes, source, workspace, bucket, region,
-      endpoint, tags, upload_status, chunks
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+      id, file_space_id, branch_id, parent_item_id, kind, name, name_key, mode, link_target, version, size_bytes,
+      content_type, modified_at, object_key, object_etag, object_version_id, content_sha256, origin_item_id,
+      encrypted, encryption_iv, slab_offset, slab_length, chunk_size_bytes, source, workspace, bucket, region, endpoint, tags, upload_status, chunks, dek_version, inode_id
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
   `, [
-    item.id, item.fileSpaceID, item.parentItemID, item.kind, item.name, item.version,
+    item.id, item.fileSpaceID, item.branchID ?? DEFAULT_BRANCH_ID, item.parentItemID, item.kind, item.name,
+    nameKey ?? itemNameKey(item.name, caseSensitive), item.mode ?? null, item.linkTarget ?? null, item.version,
     item.sizeBytes ?? null, item.contentType ?? null, item.modifiedAt, item.objectKey ?? null,
-    item.objectETag ?? null, item.objectVersionID ?? null, item.chunkSizeBytes ?? null, item.source ?? null, item.workspace ?? null, item.bucket ?? null, item.region ?? null,
+    item.objectETag ?? null, item.objectVersionID ?? null, item.contentSha256 ?? null, item.originItemID ?? null,
+    item.encrypted ?? false, item.encryptionIV ?? null, item.slabOffset ?? null, item.slabLength ?? null,
+    item.chunkSizeBytes ?? null, item.source ?? null, item.workspace ?? null, item.bucket ?? null, item.region ?? null,
     item.endpoint ?? null, item.tags ? JSON.stringify(item.tags) : null,
     item.uploadStatus ?? null, item.chunks ? JSON.stringify(item.chunks) : null,
+    item.dekVersion ?? null, item.inodeID ?? null,
   ]);
 }
 
-export async function updateStoredItem(client: Queryable, item: FileSpaceItem): Promise<void> {
+export async function updateStoredItem(client: Queryable, item: FileSpaceItem, caseSensitive = false, nameKey?: string): Promise<void> {
   const updated = await client.query(`
-    UPDATE supadrive_file_space_items SET parent_item_id = $3, name = $4, version = $5,
-      size_bytes = $6, content_type = $7, modified_at = $8, object_key = $9,
-      object_etag = $10, object_version_id = $11, chunk_size_bytes = $12, source = $13, workspace = $14, bucket = $15, region = $16, endpoint = $17,
-      tags = $18, upload_status = $19, chunks = $20
+    UPDATE supadrive_file_space_items SET parent_item_id = $3, name = $4,
+      name_key = CASE WHEN $30::text IS NOT NULL THEN $30::text WHEN name = $4 THEN name_key ELSE $5 END,
+      mode = $6, link_target = $7, version = $8,
+      size_bytes = $9, content_type = $10, modified_at = $11, object_key = $12,
+      object_etag = $13, object_version_id = $14, content_sha256 = $15, origin_item_id = $16,
+      encrypted = $17, encryption_iv = $18, slab_offset = $28, slab_length = $29,
+      chunk_size_bytes = $19, source = $20, workspace = $21, bucket = $22, region = $23, endpoint = $24,
+      tags = $25, upload_status = $26, chunks = $27, dek_version = $31, inode_id = $32
     WHERE id = $1 AND file_space_id = $2
   `, [
-    item.id, item.fileSpaceID, item.parentItemID, item.name, item.version, item.sizeBytes ?? null,
-    item.contentType ?? null, item.modifiedAt, item.objectKey ?? null, item.objectETag ?? null, item.objectVersionID ?? null, item.chunkSizeBytes ?? null, item.source ?? null,
+    item.id, item.fileSpaceID, item.parentItemID, item.name, itemNameKey(item.name, caseSensitive),
+    item.mode ?? null, item.linkTarget ?? null, item.version, item.sizeBytes ?? null,
+    item.contentType ?? null, item.modifiedAt, item.objectKey ?? null, item.objectETag ?? null, item.objectVersionID ?? null,
+    item.contentSha256 ?? null, item.originItemID ?? null, item.encrypted ?? false, item.encryptionIV ?? null,
+    item.chunkSizeBytes ?? null, item.source ?? null,
     item.workspace ?? null, item.bucket ?? null, item.region ?? null, item.endpoint ?? null,
     item.tags ? JSON.stringify(item.tags) : null, item.uploadStatus ?? null,
     item.chunks ? JSON.stringify(item.chunks) : null,
+    item.slabOffset ?? null, item.slabLength ?? null,
+    nameKey ?? null,
+    item.dekVersion ?? null,
+    item.inodeID ?? null,
   ]);
   if (updated.rowCount !== 1) throw new Error("item not found");
+}
+
+export async function ensureMainBranch(
+  client: Queryable,
+  fileSpaceID: string,
+  createdBy: string | null = null,
+  createdAt?: string,
+): Promise<void> {
+  const rev = await currentRevision(client, fileSpaceID);
+  await client.query(`
+    INSERT INTO supadrive_branches (file_space_id, id, parent_branch_id, base_revision, head_revision, created_by, created_at)
+    VALUES ($1, $2, NULL, 0, $3, $4, $5)
+    ON CONFLICT (file_space_id, id) DO NOTHING
+  `, [fileSpaceID, DEFAULT_BRANCH_ID, rev, createdBy, createdAt ?? new Date().toISOString()]);
+}
+
+export async function activeBranchesForSpace(client: Queryable, fileSpaceID: string): Promise<Map<string, BranchSummary>> {
+  const rows = (await client.query<BranchRow>(`
+    SELECT file_space_id, id, parent_branch_id, base_revision, head_revision, created_by, created_at, deleted_at
+    FROM supadrive_branches
+    WHERE file_space_id = $1 AND deleted_at IS NULL
+  `, [fileSpaceID])).rows;
+  const map = new Map<string, BranchSummary>();
+  for (const row of rows) {
+    map.set(row.id, branchFromRow(row));
+  }
+  if (!map.has(DEFAULT_BRANCH_ID)) {
+    const rev = await currentRevision(client, fileSpaceID);
+    map.set(DEFAULT_BRANCH_ID, {
+      id: DEFAULT_BRANCH_ID,
+      parentBranchID: null,
+      baseRevision: 0,
+      headRevision: rev,
+      createdBy: null,
+      createdAt: new Date(0).toISOString(),
+    });
+  }
+  return map;
+}
+
+export async function registerVersion(
+  client: Queryable,
+  item: FileSpaceItem,
+  revision: number,
+  now: Date,
+): Promise<FileVersionEntry> {
+  const id = prefixedID("ver");
+  const branchID = item.branchID ?? DEFAULT_BRANCH_ID;
+  const createdAt = item.modifiedAt || now.toISOString();
+  await client.query(`
+    INSERT INTO supadrive_file_versions (
+      id, file_space_id, branch_id, item_id, version, revision, name, parent_item_id, kind,
+      size_bytes, content_type, mode, link_target, object_key, object_etag, object_version_id,
+      content_sha256, encrypted, encryption_iv, slab_offset, slab_length, chunk_size_bytes, chunks, created_at, dek_version
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+  `, [
+    id,
+    item.fileSpaceID,
+    branchID,
+    item.id,
+    item.version,
+    revision,
+    item.name,
+    item.parentItemID,
+    item.kind,
+    item.sizeBytes ?? null,
+    item.contentType ?? null,
+    item.mode ?? null,
+    item.linkTarget ?? null,
+    item.objectKey ?? null,
+    item.objectETag ?? null,
+    item.objectVersionID ?? null,
+    item.contentSha256 ?? null,
+    item.encrypted ?? false,
+    item.encryptionIV ?? null,
+    item.slabOffset ?? null,
+    item.slabLength ?? null,
+    item.chunkSizeBytes ?? null,
+    item.chunks ? JSON.stringify(item.chunks) : null,
+    createdAt,
+    item.dekVersion ?? null,
+  ]);
+  for (const { key, sizeBytes } of collectItemObjectKeys(item)) {
+    const sha = item.objectKey === key && item.slabOffset === undefined ? (item.contentSha256 ?? null) : null;
+    await client.query(`
+      INSERT INTO supadrive_blobs (file_space_id, object_key, content_sha256, size_bytes, ref_count, created_at, dek_version)
+      VALUES ($1, $2, $3, $4, 1, $5, $6)
+      ON CONFLICT (file_space_id, object_key) DO UPDATE SET
+        ref_count = supadrive_blobs.ref_count + 1,
+        content_sha256 = COALESCE(supadrive_blobs.content_sha256, EXCLUDED.content_sha256),
+        dek_version = COALESCE(supadrive_blobs.dek_version, EXCLUDED.dek_version)
+    `, [item.fileSpaceID, key, sha, sizeBytes, now.toISOString(), item.dekVersion ?? null]);
+  }
+  return {
+    id,
+    fileSpaceID: item.fileSpaceID,
+    branchID,
+    itemID: item.id,
+    version: item.version,
+    revision,
+    name: item.name,
+    parentItemID: item.parentItemID,
+    kind: item.kind,
+    ...(item.sizeBytes === undefined ? {} : { sizeBytes: item.sizeBytes }),
+    ...(item.contentType === undefined ? {} : { contentType: item.contentType }),
+    ...(item.mode === undefined ? {} : { mode: item.mode }),
+    ...(item.linkTarget === undefined ? {} : { linkTarget: item.linkTarget }),
+    ...(item.objectKey === undefined ? {} : { objectKey: item.objectKey }),
+    ...(item.objectETag === undefined ? {} : { objectETag: item.objectETag }),
+    ...(item.objectVersionID === undefined ? {} : { objectVersionID: item.objectVersionID }),
+    ...(item.contentSha256 === undefined ? {} : { contentSha256: item.contentSha256 }),
+    ...(item.encrypted === undefined ? {} : { encrypted: item.encrypted }),
+    ...(item.encryptionIV === undefined ? {} : { encryptionIV: item.encryptionIV }),
+    ...(item.dekVersion === undefined ? {} : { dekVersion: item.dekVersion }),
+    ...(item.slabOffset === undefined ? {} : { slabOffset: item.slabOffset }),
+    ...(item.slabLength === undefined ? {} : { slabLength: item.slabLength }),
+    ...(item.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: item.chunkSizeBytes }),
+    ...(item.chunks === undefined ? {} : { chunks: item.chunks }),
+    createdAt,
+  };
+}
+
+export async function setBranchHead(client: Queryable, fileSpaceID: string, branchID: string, revision: number): Promise<void> {
+  await ensureMainBranch(client, fileSpaceID);
+  await client.query(`
+    UPDATE supadrive_branches
+    SET head_revision = GREATEST(head_revision, $3)
+    WHERE file_space_id = $1 AND id = $2 AND deleted_at IS NULL
+  `, [fileSpaceID, branchID, revision]);
+}
+
+export async function insertTombstone(
+  client: Queryable,
+  fileSpaceID: string,
+  branchID: string,
+  itemID: string,
+  deletedAt: string,
+  revision: number,
+): Promise<void> {
+  await client.query(`
+    INSERT INTO supadrive_branch_tombstones (file_space_id, branch_id, item_id, deleted_at, revision)
+    VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (file_space_id, branch_id, item_id) DO UPDATE SET
+      deleted_at = EXCLUDED.deleted_at,
+      revision = EXCLUDED.revision
+  `, [fileSpaceID, branchID, itemID, deletedAt, revision]);
+}
+
+export async function deleteTombstone(client: Queryable, fileSpaceID: string, branchID: string, itemID: string): Promise<void> {
+  await client.query(`
+    DELETE FROM supadrive_branch_tombstones
+    WHERE file_space_id = $1 AND branch_id = $2 AND item_id = $3
+  `, [fileSpaceID, branchID, itemID]);
+}
+
+export async function effectiveItemsForBranch(
+  client: Queryable,
+  fileSpaceID: string,
+  branchID: string,
+  leafOverrideCutoff?: number,
+): Promise<FileSpaceItem[]> {
+  const activeBranches = await activeBranchesForSpace(client, fileSpaceID);
+  if (!activeBranches.has(branchID)) {
+    return (await client.query<FileSpaceItemRow>(`
+      SELECT ${fileSpaceItemColumns}
+      FROM supadrive_file_space_items
+      WHERE file_space_id = $1 AND branch_id = $2 AND deleted_at IS NULL
+      ORDER BY id
+    `, [fileSpaceID, branchID])).rows.map(fileSpaceItemFromRow);
+  }
+  const chain = branchAncestorChain(activeBranches, branchID);
+  const versionRows = (await client.query<FileVersionRow>(`
+    SELECT ${fileVersionColumns}
+    FROM supadrive_file_versions
+    WHERE file_space_id = $1
+  `, [fileSpaceID])).rows.map(fileVersionFromRow);
+  const versionsByBranch = new Map<string, FileVersionEntry[]>();
+  for (const v of versionRows) {
+    const list = versionsByBranch.get(v.branchID) ?? [];
+    list.push(v);
+    versionsByBranch.set(v.branchID, list);
+  }
+  const tombstoneRows = (await client.query<{
+    file_space_id: string;
+    branch_id: string;
+    item_id: string;
+    deleted_at: Date | string;
+    revision: number | string;
+  }>(`
+    SELECT file_space_id, branch_id, item_id, deleted_at, revision
+    FROM supadrive_branch_tombstones
+    WHERE file_space_id = $1
+  `, [fileSpaceID])).rows;
+  const tombstonesByBranch = new Map<string, BranchTombstone[]>();
+  for (const row of tombstoneRows) {
+    const t: BranchTombstone = {
+      fileSpaceID: row.file_space_id,
+      branchID: row.branch_id,
+      itemID: row.item_id,
+      deletedAt: iso(row.deleted_at),
+      revision: Number(row.revision),
+    };
+    const list = tombstonesByBranch.get(t.branchID) ?? [];
+    list.push(t);
+    tombstonesByBranch.set(t.branchID, list);
+  }
+  const deleteRows = (await client.query<{ item_id: string; revision: number | string }>(`
+    SELECT item_id, revision FROM supadrive_file_space_changes
+    WHERE file_space_id = $1 AND operation = 'delete'
+  `, [fileSpaceID])).rows;
+  const deleteRevisionsByItem = new Map<string, number[]>();
+  for (const row of deleteRows) {
+    const list = deleteRevisionsByItem.get(row.item_id) ?? [];
+    list.push(Number(row.revision));
+    deleteRevisionsByItem.set(row.item_id, list);
+  }
+  const originRows = (await client.query<{ id: string; origin_item_id: string | null }>(`
+    SELECT id, origin_item_id FROM supadrive_file_space_items WHERE file_space_id = $1
+  `, [fileSpaceID])).rows;
+  const originByItemID = new Map<string, string | null>();
+  for (const row of originRows) {
+    originByItemID.set(row.id, row.origin_item_id);
+  }
+  const liveItemsForLeaf = (await client.query<FileSpaceItemRow>(`
+    SELECT ${fileSpaceItemColumns}
+    FROM supadrive_file_space_items
+    WHERE file_space_id = $1 AND branch_id = $2 AND deleted_at IS NULL
+  `, [fileSpaceID, branchID])).rows.map(fileSpaceItemFromRow);
+
+  return resolveEffectiveItems({
+    chain,
+    ...(leafOverrideCutoff === undefined ? {} : { leafOverrideCutoff }),
+    versionsByBranch,
+    liveItemsForLeaf,
+    tombstonesByBranch,
+    deleteRevisionsByItem,
+    originByItemID,
+  });
+}
+
+export async function decrementVersionBlobRefs(
+  client: Queryable,
+  input: {
+    fileSpaceID: string;
+    teamID: string;
+    storagePrefix: string;
+    versionsToRemove: FileVersionEntry[];
+    reason: string;
+    now: Date;
+    storage: StorageDefaults;
+  },
+): Promise<void> {
+  if (input.versionsToRemove.length === 0) return;
+  const decrements = new Map<string, number>();
+  const versionIDByKey = new Map<string, string | undefined>();
+  for (const v of input.versionsToRemove) {
+    await client.query(`DELETE FROM supadrive_file_versions WHERE id = $1`, [v.id]);
+    for (const { key } of collectItemObjectKeys(v)) {
+      decrements.set(key, (decrements.get(key) ?? 0) + 1);
+      if (v.objectKey === key && v.objectVersionID) versionIDByKey.set(key, v.objectVersionID);
+    }
+  }
+  const unreferenced: Array<{ key: string; versionID?: string }> = [];
+  for (const [key, count] of decrements) {
+    const existing = (await client.query<{ ref_count: number | string }>(`
+      SELECT ref_count FROM supadrive_blobs WHERE file_space_id = $1 AND object_key = $2
+    `, [input.fileSpaceID, key])).rows[0];
+    if (existing) {
+      const nextCount = Math.max(0, Number(existing.ref_count) - count);
+      if (nextCount === 0) {
+        await client.query(`DELETE FROM supadrive_blobs WHERE file_space_id = $1 AND object_key = $2`, [input.fileSpaceID, key]);
+        unreferenced.push({ key, versionID: versionIDByKey.get(key) });
+      } else {
+        await client.query(`
+          UPDATE supadrive_blobs SET ref_count = $3 WHERE file_space_id = $1 AND object_key = $2
+        `, [input.fileSpaceID, key, nextCount]);
+      }
+    } else {
+      unreferenced.push({ key, versionID: versionIDByKey.get(key) });
+    }
+  }
+  if (unreferenced.length > 0) {
+    await recordGarbageObjectKeys(client, {
+      fileSpaceID: input.fileSpaceID,
+      teamID: input.teamID,
+      storagePrefix: input.storagePrefix,
+      references: unreferenced,
+      reason: input.reason,
+      now: input.now,
+      storage: input.storage,
+    });
+  }
+}
+
+export async function sweepOrphanedVersions(
+  client: Queryable,
+  input: {
+    fileSpaceID: string;
+    teamID: string;
+    storagePrefix: string;
+    reason: string;
+    now: Date;
+    storage: StorageDefaults;
+  },
+): Promise<void> {
+  const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
+  const existingItems = new Set((await client.query<{ id: string }>(`
+    SELECT id FROM supadrive_file_space_items WHERE file_space_id = $1
+  `, [input.fileSpaceID])).rows.map((r) => r.id));
+  const deleteRows = (await client.query<{ item_id: string; revision: number | string }>(`
+    SELECT item_id, revision FROM supadrive_file_space_changes
+    WHERE file_space_id = $1 AND operation = 'delete'
+  `, [input.fileSpaceID])).rows;
+  const deleteMaxByItem = new Map<string, number>();
+  for (const row of deleteRows) {
+    const rev = Number(row.revision);
+    const prev = deleteMaxByItem.get(row.item_id);
+    if (prev === undefined || rev > prev) deleteMaxByItem.set(row.item_id, rev);
+  }
+  const allVersions = (await client.query<FileVersionRow>(`
+    SELECT ${fileVersionColumns}
+    FROM supadrive_file_versions
+    WHERE file_space_id = $1
+  `, [input.fileSpaceID])).rows.map(fileVersionFromRow);
+  const minRevByItem = new Map<string, number>();
+  for (const v of allVersions) {
+    const prev = minRevByItem.get(v.itemID);
+    if (prev === undefined || v.revision < prev) minRevByItem.set(v.itemID, v.revision);
+  }
+  const versionsToRemove = allVersions.filter((v) => {
+    if (existingItems.has(v.itemID)) return false;
+    return !isItemNeededByActiveChildBranches({
+      branches: activeBranches,
+      itemBranchID: v.branchID,
+      itemMinRevision: minRevByItem.get(v.itemID) ?? v.revision,
+      itemDeleteRevision: deleteMaxByItem.get(v.itemID) ?? null,
+    });
+  });
+  await decrementVersionBlobRefs(client, { ...input, versionsToRemove });
 }
 
 // Progressive prepare replays return the live item so a resuming writer sees
@@ -220,9 +757,7 @@ export async function refreshedUploadingReplay(
 ): Promise<CommittedItemMutation | UploadingItemMutation> {
   if (result.status !== "uploading" || !result.upload.progressive) return result;
   const row = (await client.query<FileSpaceItemRow>(`
-    SELECT id, file_space_id, parent_item_id, kind, name, version, size_bytes,
-      content_type, modified_at, object_key, object_etag, object_version_id, chunk_size_bytes, source, workspace, bucket, region,
-      endpoint, tags, upload_status, chunks
+    SELECT ${fileSpaceItemColumns}
     FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
   `, [result.item.id, fileSpaceID])).rows[0];
   if (!row) return result;
@@ -231,9 +766,7 @@ export async function refreshedUploadingReplay(
 
 export async function requireItem(client: Queryable, fileSpaceID: string, itemID: string): Promise<FileSpaceItem> {
   const row = (await client.query<FileSpaceItemRow>(`
-    SELECT id, file_space_id, parent_item_id, kind, name, version, size_bytes,
-      content_type, modified_at, object_key, object_etag, object_version_id, chunk_size_bytes, source, workspace, bucket, region,
-      endpoint, tags, upload_status, chunks
+    SELECT ${fileSpaceItemColumns}
     FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2 AND deleted_at IS NULL
   `, [itemID, fileSpaceID])).rows[0];
   if (!row) throw new Error("item not found");
@@ -342,6 +875,21 @@ export async function recordGarbageObjectKeys(
     ...(current.object_key ? [current.object_key] : []),
     ...(current.chunks ?? []).flatMap((chunk) => typeof chunk.key === "string" ? [chunk.key] : []),
   ]));
+  const versionRows = (await client.query<{ object_key: string | null; chunks: Array<Record<string, unknown>> | null }>(`
+    SELECT object_key, chunks FROM supadrive_file_versions WHERE file_space_id = $1
+  `, [input.fileSpaceID])).rows;
+  for (const row of versionRows) {
+    if (row.object_key) currentKeys.add(row.object_key);
+    for (const chunk of row.chunks ?? []) {
+      if (typeof chunk.key === "string") currentKeys.add(chunk.key);
+    }
+  }
+  const blobRows = (await client.query<{ object_key: string }>(`
+    SELECT object_key FROM supadrive_blobs WHERE file_space_id = $1 AND ref_count > 0
+  `, [input.fileSpaceID])).rows;
+  for (const row of blobRows) {
+    currentKeys.add(row.object_key);
+  }
   const uploads = (await client.query<{ upload: PendingFileUpload }>(`
     SELECT upload FROM supadrive_file_space_uploads WHERE file_space_id = $1
   `, [input.fileSpaceID])).rows;
@@ -427,4 +975,49 @@ export async function requireTeamQuota(client: Queryable, teamID: string, reserv
 
 export function iso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+export type FileLockRow = {
+  file_space_id: string;
+  branch_id: string;
+  item_id: string;
+  owner_id: string;
+  lock_type: FileLockType;
+  range_start: number | string;
+  range_end: number | string;
+  expires_at: Date | string;
+  updated_at: Date | string;
+};
+
+export const fileLockColumns = "file_space_id, branch_id, item_id, owner_id, lock_type, range_start, range_end, expires_at, updated_at";
+
+export function fileLockFromRow(row: FileLockRow): FileLockRecord {
+  return {
+    fileSpaceID: row.file_space_id,
+    branchID: row.branch_id,
+    itemID: row.item_id,
+    ownerID: row.owner_id,
+    lockType: row.lock_type,
+    rangeStart: Number(row.range_start),
+    rangeEnd: Number(row.range_end),
+    expiresAt: iso(row.expires_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+export async function activeFileLocks(
+  client: Queryable,
+  scope: { fileSpaceID: string; branchID: string; itemID: string; now: Date },
+): Promise<FileLockRecord[]> {
+  await client.query(`
+    DELETE FROM supadrive_file_locks
+    WHERE file_space_id = $1 AND branch_id = $2 AND item_id = $3 AND expires_at <= $4
+  `, [scope.fileSpaceID, scope.branchID, scope.itemID, scope.now.toISOString()]);
+  const rows = (await client.query<FileLockRow>(`
+    SELECT ${fileLockColumns}
+    FROM supadrive_file_locks
+    WHERE file_space_id = $1 AND branch_id = $2 AND item_id = $3
+    ORDER BY range_start ASC, owner_id ASC
+  `, [scope.fileSpaceID, scope.branchID, scope.itemID])).rows;
+  return rows.map(fileLockFromRow);
 }

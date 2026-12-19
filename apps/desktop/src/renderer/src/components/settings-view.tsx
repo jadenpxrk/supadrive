@@ -15,10 +15,14 @@ import type { ProductResources, SettingsSection } from "../app-types";
 import { settingsNavigation } from "../app-types";
 import { accountDisplayName, accountInitials, folderStateLabel } from "../app-display";
 import { app } from "../styles/app.stylex";
+import { AccessKeysSettings } from "./access-keys-settings";
+import { BranchesSettings } from "./branches-settings";
+import { EncryptionSettings } from "./encryption-settings";
 import { KeyboardShortcutsSettings } from "./keyboard-shortcuts-settings";
 import { MembersSettings } from "./members-settings";
 import { PlanSettings } from "./plan-settings";
 import { PreferencesSettings } from "./preferences-settings";
+import { StorageSettings } from "./storage-settings";
 import { SpaceTrashSection } from "./trash-settings";
 import { DeleteSpaceDialog } from "./delete-space-dialog";
 import { ErrorMessage } from "./error-message";
@@ -53,6 +57,7 @@ export function SettingsView({
   const spaces = resources.filespaces
     .slice()
     .sort((left, right) => left.name.localeCompare(right.name));
+  const currentSpace = spaces.find((space) => space.id === resources.currentFilespaceID) ?? spaces[0];
 
   if (section === "overview") {
     return (
@@ -161,6 +166,19 @@ export function SettingsView({
 
   if (section === "plan") {
     return <PlanSettings />;
+  }
+
+  if (section === "keys") {
+    return (
+      <AccessKeysSettings
+        currentFilespaceID={resources.currentFilespaceID}
+        filespaces={spaces}
+      />
+    );
+  }
+
+  if (section === "storage") {
+    return <StorageSettings />;
   }
 
   return (
@@ -326,6 +344,8 @@ export function SettingsView({
           <ErrorMessage message={cancelDeletion.error.message} />
         ) : null}
       </section>
+      <EncryptionSettings filespace={currentSpace} />
+      <BranchesSettings filespace={currentSpace} />
       <SpaceTrashSection enabled={Boolean(resources.currentFilespaceID)} />
       <DeleteSpaceDialog
         open={spaceToDelete !== null}

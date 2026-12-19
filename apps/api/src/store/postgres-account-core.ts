@@ -13,13 +13,18 @@ import type {
 import type { FileSpaceItem } from "../contracts/files.js";
 import { pendingUploadObjectKeys, type PendingFileUpload } from "./file-space-store.js";
 import type { Database, Queryable } from "../db/postgres.js";
+import { hashAccessKeySecret, isAccessKeyToken } from "../services/access-key.js";
 import { sessionTokenDigest } from "../services/session.js";
 import {
+  accessKeyCoversFileSpace,
   buildAppConfig,
   joinPrefix,
+  type ResolvedAccessKey,
   type SessionRecord,
   type StorageDefaults,
   type StorageGrantContext,
+  type TeamStorageAuth,
+  type TeamStorageConfigRecord,
 } from "./account-store.js";
 import {
   canConnectToFileSpace,
@@ -30,6 +35,7 @@ import {
 import { planLimits } from "./workspace-plan.js";
 import { accessSatisfies, inviteStatus } from "./workspace-membership.js";
 import {
+  accessKeyColumns,
   fileSpaceColumns,
   fileSpaceFromRow,
   iso,
@@ -38,6 +44,7 @@ import {
   teamFromRow,
   userFromRow,
   workspaceFromRow,
+  type AccessKeyRow,
   type FileSpaceRow,
   type InviteRow,
   type SessionRow,
@@ -46,9 +53,71 @@ import {
   type UserRow,
   type WorkspaceRow,
 } from "./postgres-account-rows.js";
+import { DEFAULT_BRANCH_ID } from "./file-space-store.js";
 
 export class PostgresAccountStoreCore {
   constructor(protected readonly database: Database) {}
+
+  async resolveAccessKey(input: {
+    token: string;
+    now: Date;
+    storage: StorageDefaults;
+  }): Promise<ResolvedAccessKey> {
+    const keyHash = hashAccessKeySecret(input.token);
+    const row = (await this.database.query<AccessKeyRow>(`
+      SELECT ${accessKeyColumns}
+      FROM supadrive_access_keys
+      WHERE key_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+    `, [keyHash, input.now.toISOString()])).rows[0];
+    if (!row) {
+      throw new Error("session expired");
+    }
+    const team = await this.teamByID(row.team_id);
+    const workspace = await this.workspaceByID(row.workspace_id);
+    const fileSpace = row.file_space_id === null ? null : await this.fileSpaceByID(row.file_space_id);
+    if (!team || !workspace || workspace.teamID !== team.id || (row.file_space_id !== null && (!fileSpace || fileSpace.workspaceID !== workspace.id))) {
+      throw new Error("session expired");
+    }
+    if (fileSpace?.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      throw new Error("filespace not found");
+    }
+    await this.database.query(`
+      UPDATE supadrive_access_keys SET last_used_at = $2 WHERE id = $1
+    `, [row.id, input.now.toISOString()]);
+    const user = await this.userByIDWith(this.database, row.created_by);
+    const storage = await this.storageForTeam(team.id, input.storage);
+    const appConfig = buildAppConfig({
+      user: user ?? { id: row.created_by, email: "key@local.supadrive", createdAt: iso(row.created_at) },
+      team,
+      workspace,
+      ...(fileSpace ? { fileSpace } : {}),
+      deviceID: `key:${row.id}`,
+      storage,
+    });
+    return {
+      id: row.id,
+      teamID: row.team_id,
+      workspaceID: row.workspace_id,
+      fileSpaceID: row.file_space_id,
+      branchID: row.branch_id,
+      name: row.name,
+      access: row.access,
+      isAdmin: Boolean(row.is_admin),
+      ownerType: row.owner_type ?? "user",
+      parentKeyID: row.parent_key_id ?? null,
+      createdBy: row.created_by,
+      expiresAt: row.expires_at ? iso(row.expires_at) : null,
+      caseSensitive: Boolean(fileSpace?.caseSensitive),
+      storage: {
+        bucket: appConfig.bucket!,
+        region: appConfig.region!,
+        ...(appConfig.endpointURL ? { endpointURL: appConfig.endpointURL } : {}),
+        objectPrefix: appConfig.objectPrefix!,
+        controlKey: appConfig.controlKey!,
+        priorityKey: appConfig.priorityKey!,
+      },
+    };
+  }
 
   async storageGrantContext(input: {
     teamID: string;
@@ -58,8 +127,51 @@ export class PostgresAccountStoreCore {
     now: Date;
     storage: StorageDefaults;
     minAccess?: "read" | "write";
+    branchID?: string;
   }): Promise<StorageGrantContext> {
     await this.purgeExpiredFileSpaces(input.now, input.storage);
+    if (isAccessKeyToken(input.token)) {
+      const key = await this.resolveAccessKey(input);
+      if (!accessKeyCoversFileSpace(key, input)) {
+        throw new Error("forbidden");
+      }
+      if (input.branchID !== undefined && key.branchID !== null && input.branchID !== key.branchID) {
+        throw new Error("forbidden");
+      }
+      const minAccess = input.minAccess ?? "write";
+      if (!accessSatisfies(key.access, minAccess)) {
+        throw new Error("forbidden");
+      }
+      const user = await this.userByIDWith(this.database, key.createdBy);
+      const team = await this.teamByID(key.teamID);
+      const workspace = await this.workspaceByID(key.workspaceID);
+      const fileSpace = await this.fileSpaceByID(input.fileSpaceID);
+      if (!team || !workspace || !fileSpace || fileSpace.workspaceID !== workspace.id || (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime())) {
+        throw new Error("filespace not found");
+      }
+      const resolvedUser = user ?? { id: key.createdBy, email: "key@local.supadrive", createdAt: new Date().toISOString() };
+      const storageRecord = await this.storageRecordForTeam(team.id, input.storage);
+      return {
+        user: resolvedUser,
+        team,
+        workspace,
+        fileSpace,
+        appConfig: buildAppConfig({
+          user: resolvedUser,
+          team,
+          workspace,
+          fileSpace,
+          deviceID: `key:${key.id}`,
+          storage: storageRecord,
+        }),
+        storageAuth: storageRecord,
+        fullSpaceAccess: true,
+        principalKind: "access_key",
+        accessKeyID: key.id,
+        accessKeyAccess: key.access,
+        ...(key.branchID ? { accessKeyBranchID: key.branchID } : {}),
+      };
+    }
     const session = await this.requireSession({ token: input.token, now: input.now });
     if (!await this.isTeamMember(input.teamID, session.userID)) {
       throw new Error("team not found");
@@ -75,7 +187,7 @@ export class PostgresAccountStoreCore {
     if (!await this.canAccessFileSpace(session.userID, fileSpace.id, minAccess)) {
       throw new Error(minAccess === "write" ? "forbidden" : "filespace not found");
     }
-    const storage = await this.storageForTeam(team.id, input.storage);
+    const storageRecord = await this.storageRecordForTeam(team.id, input.storage);
     const role = await this.teamRole(team.id, session.userID);
     const spaceGrant = (await this.database.query<{ access: FileSpaceAccess }>(`
       SELECT access FROM supadrive_file_space_grants WHERE file_space_id = $1 AND user_id = $2
@@ -85,8 +197,10 @@ export class PostgresAccountStoreCore {
       team,
       workspace,
       fileSpace,
-      appConfig: buildAppConfig({ user, team, workspace, fileSpace, deviceID: session.deviceID, storage }),
+      appConfig: buildAppConfig({ user, team, workspace, fileSpace, deviceID: session.deviceID, storage: storageRecord }),
+      storageAuth: storageRecord,
       fullSpaceAccess: role === "owner" || accessSatisfies(spaceGrant?.access ?? "none", "read"),
+      principalKind: "session",
     };
   }
 
@@ -228,6 +342,30 @@ export class PostgresAccountStoreCore {
 
   protected async requireItemWrite(userID: string, teamID: string, fileSpaceID: string, startItemID: string | null): Promise<void> {
     if (!accessSatisfies(await this.effectiveAccessFor(userID, teamID, fileSpaceID, startItemID), "write")) {
+      throw new Error("forbidden");
+    }
+  }
+
+  protected async requireWriteForContext(context: StorageGrantContext, teamID: string, fileSpaceID: string, startItemID: string | null): Promise<void> {
+    if (context.principalKind === "access_key") {
+      if (!accessSatisfies(context.accessKeyAccess ?? "read", "write")) {
+        throw new Error("forbidden");
+      }
+      if (context.accessKeyBranchID && startItemID) {
+        const row = (await this.database.query<{ branch_id: string }>(`
+          SELECT branch_id FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
+        `, [startItemID, fileSpaceID])).rows[0];
+        if (row && (row.branch_id ?? DEFAULT_BRANCH_ID) !== context.accessKeyBranchID) {
+          throw new Error("forbidden");
+        }
+      }
+      return;
+    }
+    await this.requireItemWrite(context.user.id, teamID, fileSpaceID, startItemID);
+  }
+
+  protected requireBranchForContext(context: StorageGrantContext, branchID: string | undefined): void {
+    if (context.principalKind === "access_key" && context.accessKeyBranchID && branchID !== undefined && branchID !== context.accessKeyBranchID) {
       throw new Error("forbidden");
     }
   }
@@ -410,6 +548,20 @@ export class PostgresAccountStoreCore {
             ? [{ key: chunk.key, versionID: "" }]
             : []),
         ]);
+        const versionRows = (await client.query<{
+          object_key: string | null;
+          object_version_id: string | null;
+          chunks: Array<{ key?: unknown }> | null;
+        }>(`
+          SELECT object_key, object_version_id, chunks
+          FROM supadrive_file_versions WHERE file_space_id = $1
+        `, [space.id])).rows;
+        for (const v of versionRows) {
+          if (v.object_key) references.push({ key: v.object_key, versionID: v.object_version_id ?? "" });
+          for (const chunk of v.chunks ?? []) {
+            if (typeof chunk.key === "string") references.push({ key: chunk.key, versionID: "" });
+          }
+        }
         const uploads = (await client.query<{ upload: PendingFileUpload }>(`
           SELECT upload FROM supadrive_file_space_uploads WHERE file_space_id = $1
         `, [space.id])).rows;
@@ -461,20 +613,48 @@ export class PostgresAccountStoreCore {
   }
 
   protected async storageForTeam(teamID: string, fallback: StorageDefaults): Promise<StorageDefaults> {
+    const record = await this.storageRecordForTeam(teamID, fallback);
+    return {
+      bucket: record.bucket,
+      region: record.region,
+      ...(record.endpointURL ? { endpointURL: record.endpointURL } : {}),
+      prefix: record.prefix,
+    };
+  }
+
+  protected async storageRecordForTeam(teamID: string, fallback: StorageDefaults): Promise<TeamStorageConfigRecord> {
     const result = await this.database.query<StorageLocationRow>(`
-      SELECT bucket, region, endpoint_url, prefix
+      SELECT bucket, region, endpoint_url, prefix,
+             access_key_id_enc, secret_access_key_enc, iam_role_arn, kms_key_arn, is_custom, updated_at
       FROM supadrive_storage_locations
       WHERE team_id = $1
     `, [teamID]);
     const row = result.rows[0];
     if (!row || !row.bucket || !row.region) {
-      return fallback;
+      return {
+        teamID,
+        bucket: fallback.bucket,
+        region: fallback.region,
+        ...(fallback.endpointURL ? { endpointURL: fallback.endpointURL } : {}),
+        prefix: fallback.prefix,
+        isCustom: false,
+      };
     }
+    const auth: TeamStorageAuth = {
+      isCustom: Boolean(row.is_custom),
+      ...(row.access_key_id_enc ? { accessKeyIDEnc: row.access_key_id_enc } : {}),
+      ...(row.secret_access_key_enc ? { secretAccessKeyEnc: row.secret_access_key_enc } : {}),
+      ...(row.iam_role_arn ? { iamRoleArn: row.iam_role_arn } : {}),
+      ...(row.kms_key_arn ? { kmsKeyArn: row.kms_key_arn } : {}),
+    };
     return {
+      teamID,
       bucket: row.bucket,
       region: row.region,
-      endpointURL: row.endpoint_url ?? undefined,
+      ...(row.endpoint_url ? { endpointURL: row.endpoint_url } : {}),
       prefix: row.prefix,
+      ...auth,
+      ...(row.updated_at ? { updatedAt: iso(row.updated_at) } : {}),
     };
   }
 }

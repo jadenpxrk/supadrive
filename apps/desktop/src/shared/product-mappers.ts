@@ -10,6 +10,7 @@ import type {
   BackendWorkspace,
 } from "./backend-types";
 import type {
+  BranchConflict,
   SupadriveFolderStatus,
   ProductFilespace,
   ProductSession,
@@ -76,6 +77,10 @@ export function mapFilespace(filespace: BackendFilespace): ProductFilespace {
     id: filespace.id,
     workspaceId: filespace.workspaceID,
     name: filespace.name,
+    ...(filespace.caseSensitive === undefined ? {} : { caseSensitive: filespace.caseSensitive }),
+    ...(filespace.encryptionMode === undefined ? {} : { encryptionMode: filespace.encryptionMode }),
+    ...(filespace.kmsKeyArn === undefined ? {} : { kmsKeyArn: filespace.kmsKeyArn }),
+    ...(filespace.dekVersion === undefined ? {} : { dekVersion: filespace.dekVersion }),
     ...(filespace.purgeAt ? { purgeAt: filespace.purgeAt } : {}),
   };
 }
@@ -254,4 +259,27 @@ export function mapWorkspaceInvite(invite: BackendTeamInvite): WorkspaceInvite {
     createdAt: invite.createdAt,
     status: invite.status,
   };
+}
+
+export function parseBranchConflicts(error: unknown): BranchConflict[] {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const jsonStart = message.indexOf("{");
+  if (jsonStart < 0) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(message.slice(jsonStart)) as { conflicts?: unknown };
+    if (!Array.isArray(parsed.conflicts)) {
+      return [];
+    }
+    return parsed.conflicts.filter((item): item is BranchConflict =>
+      typeof item === "object"
+      && item !== null
+      && typeof (item as BranchConflict).path === "string"
+      && typeof (item as BranchConflict).itemID === "string"
+      && typeof (item as BranchConflict).reason === "string",
+    );
+  } catch {
+    return [];
+  }
 }

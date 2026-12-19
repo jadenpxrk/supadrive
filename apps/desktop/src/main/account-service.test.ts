@@ -169,6 +169,119 @@ describe("AccountService", () => {
       },
     ]);
   });
+
+  it("calls access key, branch, version, storage, and filespace option endpoints", async () => {
+    const requests: Array<{ method: string; url: string; auth?: string; body?: unknown }> = [];
+    vi.stubGlobal("fetch", async (url: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const recorded: { method: string; url: string; auth?: string; body?: unknown } = {
+        method: init?.method ?? "GET",
+        url: String(url),
+        auth: headers.get("Authorization") ?? undefined,
+      };
+      if (init?.body) {
+        recorded.body = JSON.parse(String(init.body));
+      }
+      requests.push(recorded);
+      return jsonResponse({ ok: true });
+    });
+    process.env.SUPADRIVE_API_BASE_URL = "https://api.supadrive.test";
+    const service = new AccountService();
+
+    await service.createFilespace("team-1", "ws-1", "Encrypted", "token-1", "dev-1", {
+      caseSensitive: true,
+      encryptionMode: "managed_kms",
+      kmsKeyArn: "arn:aws:kms:us-east-1:123:key/abc",
+    });
+    await service.listAccessKeys("team-1", "ws-1", "sp-1", "token-1");
+    await service.createAccessKey("team-1", "ws-1", "sp-1", {
+      name: "ci",
+      access: "write",
+      branchID: "dev",
+      expiresInSeconds: 3600,
+    }, "token-1");
+    await service.revokeAccessKey("team-1", "ws-1", "sp-1", "key-1", "token-1");
+    await service.listBranches("team-1", "ws-1", "sp-1", "token-1");
+    await service.createBranch("team-1", "ws-1", "sp-1", { name: "feat/a", fromBranch: "main" }, "token-1");
+    await service.landBranch("team-1", "ws-1", "sp-1", "feat/a", { targetBranch: "main", strategy: "fail" }, "token-1");
+    await service.deleteBranch("team-1", "ws-1", "sp-1", "feat/a", "token-1");
+    await service.listFileVersions("team-1", "ws-1", "sp-1", "item-1", "token-1", { branch: "feat/a", limit: 25 });
+    await service.revertFileVersion("team-1", "ws-1", "sp-1", "item-1", { version: 2, branch: "feat/a" }, "token-1");
+    await service.rotateFileSpaceEncryptionKey("team-1", "ws-1", "sp-1", "token-1");
+    await service.getTeamStorage("team-1", "token-1");
+    await service.updateTeamStorage("team-1", {
+      bucket: "custom-bucket",
+      region: "us-west-2",
+      endpointURL: "https://r2.example.com",
+      prefix: "org",
+      iamRoleArn: "arn:aws:iam::123:role/storage",
+    }, "token-1");
+    await service.resetTeamStorage("team-1", "token-1");
+
+    expect(requests).toEqual([
+      {
+        method: "POST",
+        url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces",
+        auth: "Bearer token-1",
+        body: {
+          name: "Encrypted",
+          deviceID: "dev-1",
+          caseSensitive: true,
+          encryptionMode: "managed_kms",
+          kmsKeyArn: "arn:aws:kms:us-east-1:123:key/abc",
+        },
+      },
+      { method: "GET", url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/keys", auth: "Bearer token-1" },
+      {
+        method: "POST",
+        url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/keys",
+        auth: "Bearer token-1",
+        body: { name: "ci", access: "write", branchID: "dev", expiresInSeconds: 3600 },
+      },
+      { method: "DELETE", url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/keys/key-1", auth: "Bearer token-1" },
+      { method: "GET", url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/branches", auth: "Bearer token-1" },
+      {
+        method: "POST",
+        url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/branches",
+        auth: "Bearer token-1",
+        body: { name: "feat/a", fromBranch: "main" },
+      },
+      {
+        method: "POST",
+        url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/branches/feat%2Fa/land",
+        auth: "Bearer token-1",
+        body: { targetBranch: "main", strategy: "fail" },
+      },
+      { method: "DELETE", url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/branches/feat%2Fa", auth: "Bearer token-1" },
+      { method: "GET", url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/items/item-1/versions?branch=feat%2Fa&limit=25", auth: "Bearer token-1" },
+      {
+        method: "POST",
+        url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/items/item-1/revert",
+        auth: "Bearer token-1",
+        body: { version: 2, branch: "feat/a" },
+      },
+      {
+        method: "POST",
+        url: "https://api.supadrive.test/v1/teams/team-1/workspaces/ws-1/file-spaces/sp-1/encryption/rotate",
+        auth: "Bearer token-1",
+        body: {},
+      },
+      { method: "GET", url: "https://api.supadrive.test/v1/teams/team-1/storage", auth: "Bearer token-1" },
+      {
+        method: "PUT",
+        url: "https://api.supadrive.test/v1/teams/team-1/storage",
+        auth: "Bearer token-1",
+        body: {
+          bucket: "custom-bucket",
+          region: "us-west-2",
+          endpointURL: "https://r2.example.com",
+          prefix: "org",
+          iamRoleArn: "arn:aws:iam::123:role/storage",
+        },
+      },
+      { method: "DELETE", url: "https://api.supadrive.test/v1/teams/team-1/storage", auth: "Bearer token-1" },
+    ]);
+  });
 });
 
 function jsonResponse(payload: unknown): Response {

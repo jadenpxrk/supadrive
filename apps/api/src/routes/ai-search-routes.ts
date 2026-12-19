@@ -5,8 +5,9 @@ import { aiSearchRequestSchema, type AISearchResult } from "../contracts/ai-sear
 import { thumbnailObjectKey } from "../contracts/thumbnails.js";
 import type { FileSpaceItem } from "../contracts/files.js";
 import type { AISearchDocument } from "../services/ai-search.js";
+import { isEncryptedEnvelope } from "../services/envelope-crypto.js";
 import { sessionTokenFromAuthorization } from "../store/account-store.js";
-import { bootstrapFileSpace, fileSpaceScope, itemPaths, rateLimit } from "./app-helpers.js";
+import { bootstrapFileSpace, decryptThumbnail, fileSpaceDekResolver, fileSpaceScope, itemPaths, rateLimit, resolveStorageCredentials } from "./app-helpers.js";
 import type { SupadriveRouteContext } from "./app-context.js";
 import { jsonError } from "./errors.js";
 
@@ -30,7 +31,11 @@ export function registerAISearchRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const input = aiSearchRequestSchema.parse(await context.req.json());
       const scope = fileSpaceScope(context, token, ctx.now(), ctx.config.storage, "read");
       const grantContext = await ctx.store.storageGrantContext(scope);
-      await bootstrapFileSpace(ctx.fileSpaceObjectStore, ctx.store, grantContext, scope);
+      if (grantContext.fileSpace.encryptionMode === "client_e2ee") {
+        return context.json({ error: "AI search is disabled on client_e2ee drives", code: "client_e2ee_forbidden" }, 403);
+      }
+      const credentials = await resolveStorageCredentials(ctx, grantContext);
+      await bootstrapFileSpace(ctx.fileSpaceObjectStore, ctx.store, grantContext, scope, credentials);
       const snapshot = await ctx.store.fileSpaceSnapshot(scope);
       const paths = itemPaths(snapshot.items);
       const candidates = snapshot.items
@@ -40,17 +45,25 @@ export function registerAISearchRoutes(app: Hono, ctx: SupadriveRouteContext): v
         .slice(0, maxSearchDocuments);
       const visualIDs = new Set(candidates.filter(isVisualFile).slice(0, maxVisualPreviews).map((item) => item.id));
       const storage = grantContext.appConfig;
+      const resolveDek = grantContext.fileSpace.encryptionMode === "managed_kms"
+        ? fileSpaceDekResolver(ctx.store, ctx.keyWrapper, scope)
+        : null;
 
       const documents = await Promise.all(candidates.map(async (item): Promise<AISearchDocument> => {
         const path = paths.get(item.id) ?? item.name;
-        const preview = visualIDs.has(item.id) && item.objectKey
+        const thumbKey = item.objectKey ? thumbnailObjectKey(storage.objectPrefix!, item.id, item.objectKey) : null;
+        let preview = visualIDs.has(item.id) && thumbKey
           ? await ctx.fileSpaceObjectStore.getThumbnail({
             bucket: storage.bucket!,
             region: storage.region!,
             endpointURL: storage.endpointURL,
-            objectKey: thumbnailObjectKey(storage.objectPrefix!, item.id, item.objectKey),
+            objectKey: thumbKey,
+            ...(credentials ? { credentials } : {}),
           }).catch(() => null)
           : null;
+        if (preview && resolveDek && thumbKey && isEncryptedEnvelope(preview)) {
+          preview = await decryptThumbnail(resolveDek, Buffer.from(preview), `${scope.fileSpaceID}:thumb:${thumbKey}`, item.dekVersion ?? 1);
+        }
         return {
           id: item.id,
           name: item.name,

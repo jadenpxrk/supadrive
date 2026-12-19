@@ -12,21 +12,29 @@ import { MemoryAccountStoreCore } from "./memory-account-core.js";
 export class MemoryFileSpaceUploads extends MemoryAccountStoreCore {
   async createFileSpaceItem(input: CreateFileSpaceItemStoreInput & { objectPrefix: string }): Promise<CommittedItemMutation | UploadingItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
     return this.runItemMutation(() => {
-      this.requireItemWrite(context.user.id, input.fileSpaceID, input.parentItemID);
-      return itemMutations.createFileSpaceItem(this.itemMutationHost(input.fileSpaceID, input.teamID, input.now), input);
+      this.requireWriteForContext(context, input.fileSpaceID, input.parentItemID);
+      return itemMutations.createFileSpaceItem(this.itemMutationHost(input.fileSpaceID, input.teamID, input.now), { ...input, ...(branchID ? { branchID } : {}) });
     });
   }
 
   async prepareFileReplacement(input: FileSpaceScopeInput & {
     deviceID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string;
-    itemID: string; sizeBytes: number; chunkSizeBytes?: number; contentType?: string; name?: string; parentItemID?: string | null; modifiedAt: string; objectPrefix: string;
+    itemID: string; sizeBytes: number; chunkSizeBytes?: number; contentType?: string; contentSha256?: string; reuseObjectKey?: string; encrypted?: boolean; encryptionIV?: string; dekVersion?: number; encryptedSizeBytes?: number; slabOffset?: number; slabLength?: number; name?: string; nameKey?: string; mode?: number; parentItemID?: string | null; modifiedAt: string; objectPrefix: string;
   }): Promise<UploadingItemMutation | CommittedItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
     return this.runItemMutation(() => {
-      this.requireItemWrite(context.user.id, input.fileSpaceID, input.itemID);
-      if (input.parentItemID !== undefined) this.requireItemWrite(context.user.id, input.fileSpaceID, input.parentItemID);
-      return itemMutations.prepareFileReplacement(this.itemMutationHost(input.fileSpaceID, input.teamID, input.now), input);
+      if (context.principalKind === "access_key") {
+        if (context.accessKeyAccess !== "write") throw new Error("forbidden");
+      } else {
+        this.requireWriteForContext(context, input.fileSpaceID, input.itemID);
+      }
+      if (input.parentItemID !== undefined && context.principalKind !== "access_key") this.requireWriteForContext(context, input.fileSpaceID, input.parentItemID);
+      return itemMutations.prepareFileReplacement(this.itemMutationHost(input.fileSpaceID, input.teamID, input.now), { ...input, ...(branchID ? { branchID } : {}) });
     });
   }
 
@@ -37,10 +45,11 @@ export class MemoryFileSpaceUploads extends MemoryAccountStoreCore {
     if (!upload || upload.fileSpaceID !== input.fileSpaceID) throw new Error("upload not found");
     // Non-progressive creates have no live item yet, so gate on the parent.
     const startItemID = this.fileSpaceItems.has(upload.item.id) ? upload.item.id : upload.item.parentItemID;
-    this.requireItemWrite(context.user.id, input.fileSpaceID, startItemID);
+    this.requireWriteForContext(context, input.fileSpaceID, startItemID);
     if (upload.replacementParentItemID !== undefined) {
-      this.requireItemWrite(context.user.id, input.fileSpaceID, upload.replacementParentItemID);
+      this.requireWriteForContext(context, input.fileSpaceID, upload.replacementParentItemID);
     }
+    this.requireBranchForContext(context, upload.item.branchID);
     return upload;
   }
 
@@ -69,7 +78,7 @@ export class MemoryFileSpaceUploads extends MemoryAccountStoreCore {
     return replay.result as CommittedItemMutation;
   }
 
-  async finalizeFileUpload(input: FileSpaceScopeInput & { uploadID: string; idempotencyKey: string; baseRevision: number; identity?: import("../storage/file-space-object-store.js").ObjectIdentity; requestFingerprint: string }): Promise<CommittedItemMutation> {
+  async finalizeFileUpload(input: FileSpaceScopeInput & { uploadID: string; idempotencyKey: string; baseRevision: number; identity?: import("../storage/file-space-object-store.js").ObjectIdentity; contentSha256?: string; encrypted?: boolean; encryptionIV?: string; dekVersion?: number; requestFingerprint: string }): Promise<CommittedItemMutation> {
     const replay = await this.finalizedFileUpload(input);
     if (replay) return replay;
     await this.pendingFileUpload(input);

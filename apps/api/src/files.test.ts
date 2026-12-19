@@ -107,8 +107,11 @@ describe("filespace mutations", () => {
         version: 1,
       },
     });
-    expect(objectStore.published).toHaveLength(1);
-    expect(JSON.parse(objectStore.published[0]!.body)).toMatchObject({
+    expect(objectStore.published).toHaveLength(0);
+    const manifest = await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as Record<string, unknown>;
+    expect(manifest).toMatchObject({
       schemaVersion: 1,
       workspace: "Test Workspace",
       revision: 1,
@@ -148,7 +151,10 @@ describe("filespace mutations", () => {
     }, fixture.token);
 
     expect(response.status).toBe(201);
-    const published = JSON.parse(objectStore.published[0]!.body) as { files: unknown[]; directories: unknown[] };
+    expect(objectStore.published).toHaveLength(0);
+    const published = await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { files: unknown[]; directories: unknown[] };
     expect(published.files).toContainEqual(expect.objectContaining({
       fileID: expect.stringContaining("legacy_file_") as string,
       version: 1,
@@ -179,8 +185,10 @@ describe("filespace mutations", () => {
     });
 
     expect(response.status).toBe(200);
-    expect(objectStore.published).toHaveLength(1);
-    const manifest = JSON.parse(objectStore.published[0]!.body) as { directories: Array<{ itemID: string; version: number; path: string }> };
+    expect(objectStore.published).toHaveLength(0);
+    const manifest = await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { directories: Array<{ itemID: string; version: number; path: string }> };
     expect(manifest.directories).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: "Projects", itemID: expect.any(String) as string, version: 1 }),
       expect.objectContaining({ path: "Projects/Current", itemID: expect.any(String) as string, version: 1 }),
@@ -200,8 +208,10 @@ describe("filespace mutations", () => {
     const pending = await prepared.json() as { item: { id: string }; upload: { id: string; objectKey: string; method: string } };
     expect(pending.upload).toMatchObject({ method: "PUT", objectKey: expect.stringContaining("uploads/") as string });
     expect(pending.upload).toMatchObject({ headers: { "Content-Type": "application/pdf", "Content-Length": "42" } });
-    expect(objectStore.published).toHaveLength(1);
-    expect(JSON.parse(objectStore.published[0]!.body)).toMatchObject({
+    expect(objectStore.published).toHaveLength(0);
+    expect(await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json()).toMatchObject({
       revision: 1,
       files: [],
     });
@@ -214,7 +224,7 @@ describe("filespace mutations", () => {
     }, fixture.token);
     expect(finalized.status).toBe(200);
     await expect(finalized.json()).resolves.toMatchObject({ revision: 2, item: { id: pending.item.id, version: 1 } });
-    expect(objectStore.published.map((entry) => entry.revision)).toEqual([1, 1, 2]);
+    expect(objectStore.published).toHaveLength(0);
 
     const changes = await fixture.app.request(`${fixture.basePath}/changes?after=0`, {
       headers: { Authorization: `Bearer ${fixture.token}` },
@@ -252,8 +262,10 @@ describe("filespace mutations", () => {
     }, fixture.token);
 
     expect(finalized.status).toBe(409);
-    expect(objectStore.published).toHaveLength(1);
-    expect(JSON.parse(objectStore.published[0]!.body)).toMatchObject({
+    expect(objectStore.published).toHaveLength(0);
+    expect(await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json()).toMatchObject({
       files: [],
     });
   });
@@ -399,11 +411,11 @@ describe("filespace mutations", () => {
     await postJSON(fixture.app, `${fixture.basePath}/items`, {
       deviceID: "ios-test", idempotencyKey: "unrelated", baseRevision: 1, kind: "folder", name: "Other",
     }, fixture.token);
-    objectStore.failNextPublish = true;
-    const failed = await postJSON(fixture.app, `${fixture.basePath}/uploads/${pending.upload.id}/finalize`, {
+    const finalized = await postJSON(fixture.app, `${fixture.basePath}/uploads/${pending.upload.id}/finalize`, {
       deviceID: "ios-test", idempotencyKey: "finish", baseRevision: 0,
     }, fixture.token);
-    expect(failed.status).toBe(500);
+    expect(finalized.status).toBe(200);
+    await expect(finalized.json()).resolves.toMatchObject({ revision: 3 });
     expect(objectStore.verifications).toBe(1);
     const retried = await postJSON(fixture.app, `${fixture.basePath}/uploads/${pending.upload.id}/finalize`, {
       deviceID: "ios-test", idempotencyKey: "finish", baseRevision: 0,
@@ -443,7 +455,10 @@ describe("filespace mutations", () => {
     }, fixture.token);
     expect(response.status).toBe(201);
     await expect(response.json()).resolves.toMatchObject({ revision: 1 });
-    expect(objectStore.published.at(-1)?.revision).toBe(1);
+    expect(objectStore.published).toHaveLength(0);
+    expect(await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json()).toMatchObject({ revision: 1 });
   });
 
   it("leaves the store unbootstrapped when the legacy control fence loses a race", async () => {
@@ -491,17 +506,29 @@ describe("filespace mutations", () => {
     const objectStore = new FakeFileSpaceObjectStore();
     objectStore.blockRevision = 1;
     const fixture = await createFixture(objectStore);
-    const blocked = objectStore.waitUntilBlocked();
-    const first = postJSON(fixture.app, `${fixture.basePath}/items`, {
+    const scope = {
+      teamID: fixture.teamID,
+      workspaceID: fixture.workspaceID,
+      fileSpaceID: fixture.fileSpaceID,
+      token: fixture.token,
+      now: new Date("2026-08-13T12:00:00.000Z"),
+      storage: testConfig.storage,
+      minAccess: "read" as const,
+    };
+    const grantContext = await fixture.store.storageGrantContext(scope);
+    const { publishControlManifest } = await import("./routes/app-helpers.js");
+    await postJSON(fixture.app, `${fixture.basePath}/items`, {
       deviceID: "ios-test", idempotencyKey: "first", baseRevision: 0, kind: "folder", name: "First",
     }, fixture.token);
+    const blocked = objectStore.waitUntilBlocked();
+    const first = publishControlManifest(objectStore, fixture.store, grantContext, scope);
     await blocked;
-    const second = postJSON(fixture.app, `${fixture.basePath}/items`, {
+    await postJSON(fixture.app, `${fixture.basePath}/items`, {
       deviceID: "ios-test", idempotencyKey: "second", baseRevision: 1, kind: "folder", name: "Second",
     }, fixture.token);
+    const second = publishControlManifest(objectStore, fixture.store, grantContext, scope);
     objectStore.releaseBlockedPublication();
-    expect((await first).status).toBe(201);
-    expect((await second).status).toBe(201);
+    await Promise.all([first, second]);
     expect(objectStore.published.map((entry) => entry.revision)).toEqual([1, 2]);
   });
 
@@ -610,7 +637,9 @@ describe("filespace mutations", () => {
     }] }));
     const fixture = await createFixture(objectStore);
     await fixture.app.request(`${fixture.basePath}/changes?after=0`, { headers: { Authorization: `Bearer ${fixture.token}` } });
-    const control = JSON.parse(objectStore.published.at(-1)!.body) as { files: Array<{ fileID: string }> };
+    const control = await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { files: Array<{ fileID: string }> };
     const fileID = control.files[0]!.fileID;
     const response = await fixture.app.request(`${fixture.basePath}/priority-requests`, {
       method: "POST",
@@ -636,7 +665,9 @@ describe("filespace mutations", () => {
     }] }));
     const fixture = await createFixture(objectStore);
     await fixture.app.request(`${fixture.basePath}/changes?after=0`, { headers: { Authorization: `Bearer ${fixture.token}` } });
-    const fileID = (JSON.parse(objectStore.published.at(-1)!.body) as { files: Array<{ fileID: string }> }).files[0]!.fileID;
+    const fileID = (await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { files: Array<{ fileID: string }> }).files[0]!.fileID;
     const send = (index: number) => fixture.app.request(`${fixture.basePath}/priority-requests`, {
       method: "POST", headers: { Authorization: `Bearer ${fixture.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ deviceID: "ios-test", idempotencyKey: `priority-${index}`, request: {
@@ -811,8 +842,10 @@ describe("progressive uploads", () => {
       revision: 1,
       changes: [{ revision: 1, operation: "upsert", itemID: prepared.item.id, item: { uploadStatus: "uploading" } }],
     });
-    expect(objectStore.published).toHaveLength(1);
-    expect(JSON.parse(objectStore.published[0]!.body)).toMatchObject({
+    expect(objectStore.published).toHaveLength(0);
+    expect(await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json()).toMatchObject({
       revision: 1,
       files: [{
         fileID: prepared.item.id,
@@ -901,7 +934,10 @@ describe("progressive uploads", () => {
       chunk: { index: 0, offset: 0, length: 4, key: chunkKey(0), status: "available" },
       progress: { chunkCount: 3, availableChunkCount: 1, availableBytes: 4 },
     });
-    const manifest = JSON.parse(objectStore.published.at(-1)!.body) as { revision: number; files: Array<{ uploadStatus: string; chunks: Array<{ index: number; key: string }> }> };
+    expect(objectStore.published).toHaveLength(0);
+    const manifest = await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { revision: number; files: Array<{ uploadStatus: string; chunks: Array<{ index: number; key: string }> }> };
     expect(manifest.revision).toBe(2);
     expect(manifest.files[0]).toMatchObject({ uploadStatus: "uploading", chunks: [{ index: 0, key: chunkKey(0) }] });
 
@@ -957,7 +993,10 @@ describe("progressive uploads", () => {
       item: { id: prepared.item.id, version: 1, uploadStatus: "complete", sizeBytes: 6, chunkSizeBytes: 4 },
     });
     expect(committed.item.chunks).toHaveLength(2);
-    const manifest = JSON.parse(objectStore.published.at(-1)!.body) as { files: Array<Record<string, unknown>> };
+    expect(objectStore.published).toHaveLength(0);
+    const manifest = await (await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { files: Array<Record<string, unknown>> };
     expect(manifest.files[0]).toMatchObject({
       uploadStatus: "complete",
       logicalSizeBytes: 6,
@@ -1578,5 +1617,224 @@ describe("folder grants and copy links", () => {
     expect(allowed.status, await allowed.clone().text()).toBe(201);
     const denied = await postJSON(fixture.app, `${fixture.basePath}/items/${other.id}/links`, {}, member.token);
     expect(denied.status).toBe(404);
+  });
+
+  it("routes full-access control grants to the manifest endpoint with revision ETags, HEAD, and 304", async () => {
+    const objectStore = new FakeFileSpaceObjectStore();
+    const fixture = await createFixture(objectStore);
+    await createOwnerFolder(fixture, "Docs", 0);
+
+    const grantResponse = await postJSON(fixture.app, "/v1/storage/grants", {
+      teamID: fixture.teamID,
+      workspaceID: fixture.workspaceID,
+      fileSpaceID: fixture.fileSpaceID,
+      deviceID: "ios-test",
+      target: "control",
+      operation: "download",
+    }, fixture.token);
+    expect(grantResponse.status).toBe(200);
+    const grant = await grantResponse.json() as { url: string; headers: Record<string, string> };
+    expect(grant.url).toContain(`${fixture.basePath}/manifests/control`);
+    expect(grant.headers).toEqual({ Authorization: `Bearer ${fixture.token}` });
+
+    const originalSnapshot = fixture.store.fileSpaceSnapshot.bind(fixture.store);
+    let snapshotCalls = 0;
+    fixture.store.fileSpaceSnapshot = async (input) => {
+      snapshotCalls += 1;
+      return originalSnapshot(input);
+    };
+
+    const head = await fixture.app.request(grant.url, { method: "HEAD", headers: grant.headers });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("ETag")).toBe('"rev-1-full"');
+    expect(await head.text()).toBe("");
+    expect(snapshotCalls).toBe(0);
+
+    const notModified = await fixture.app.request(grant.url, {
+      headers: { ...grant.headers, "If-None-Match": '"rev-1-full"' },
+    });
+    expect(notModified.status).toBe(304);
+    expect(snapshotCalls).toBe(0);
+
+    const manifest = await fixture.app.request(grant.url, { headers: grant.headers });
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers.get("ETag")).toBe('"rev-1-full"');
+    expect(snapshotCalls).toBe(1);
+    await expect(manifest.json()).resolves.toMatchObject({
+      revision: 1,
+      directories: [{ path: "Docs" }],
+    });
+  });
+
+  it("changes the restricted control manifest ETag when folder grants change", async () => {
+    const fixture = await createFixture(new FakeFileSpaceObjectStore());
+    const member = await addMember(fixture, "etag-member@example.com", "etag-device");
+    const first = await createOwnerFolder(fixture, "First", 0);
+    const second = await createOwnerFolder(fixture, "Second", 1);
+    const now = new Date("2026-08-13T12:00:00.000Z");
+    await fixture.store.setFileSpaceGrant({
+      teamID: fixture.teamID, fileSpaceID: fixture.fileSpaceID, userID: member.userID,
+      access: "none", token: fixture.token, now,
+    });
+    await fixture.store.setFileSpaceItemGrant({
+      teamID: fixture.teamID, workspaceID: fixture.workspaceID, fileSpaceID: fixture.fileSpaceID,
+      itemID: first.id, userID: member.userID, access: "read", token: fixture.token, now,
+    });
+    const head1 = await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      method: "HEAD", headers: { Authorization: `Bearer ${member.token}` },
+    });
+    expect(head1.status).toBe(200);
+    const etag1 = head1.headers.get("ETag");
+    expect(etag1).toMatch(/^"rev-2-[0-9a-f]{16}"$/);
+
+    await fixture.store.setFileSpaceItemGrant({
+      teamID: fixture.teamID, workspaceID: fixture.workspaceID, fileSpaceID: fixture.fileSpaceID,
+      itemID: second.id, userID: member.userID, access: "read", token: fixture.token, now,
+    });
+    const head2 = await fixture.app.request(`${fixture.basePath}/manifests/control`, {
+      method: "HEAD", headers: { Authorization: `Bearer ${member.token}` },
+    });
+    expect(head2.headers.get("ETag")).not.toBe(etag1);
+  });
+
+  it("authorizes downloads via findAuthorizedObjectIdentity without calling fileSpaceSnapshot", async () => {
+    const objectStore = new FakeFileSpaceObjectStore();
+    const fixture = await createFixture(objectStore);
+    const member = await addMember(fixture, "direct-grant@example.com", "direct-device");
+    const shared = await createOwnerFolder(fixture, "Shared", 0);
+    const privateFolder = await createOwnerFolder(fixture, "Private", 1);
+    const uploadFile = async (parentItemID: string, name: string, revision: number, key: string) => {
+      const prepared = await postJSON(fixture.app, `${fixture.basePath}/items`, {
+        deviceID: "ios-test", idempotencyKey: key, baseRevision: revision,
+        kind: "file", parentItemID, name, sizeBytes: 4,
+      }, fixture.token);
+      const pending = await prepared.json() as { upload: { id: string; objectKey: string } };
+      objectStore.uploadedSizes.set(pending.upload.objectKey, 4);
+      expect((await postJSON(fixture.app, `${fixture.basePath}/uploads/${pending.upload.id}/finalize`, {
+        deviceID: "ios-test", idempotencyKey: `${key}-fin`, baseRevision: revision,
+      }, fixture.token)).status).toBe(200);
+      return pending.upload.objectKey;
+    };
+    const sharedKey = await uploadFile(shared.id, "ok.txt", 2, "ok");
+    const privateKey = await uploadFile(privateFolder.id, "secret.txt", 4, "secret");
+    const now = new Date("2026-08-13T12:00:00.000Z");
+    await fixture.store.setFileSpaceGrant({
+      teamID: fixture.teamID, fileSpaceID: fixture.fileSpaceID, userID: member.userID,
+      access: "none", token: fixture.token, now,
+    });
+    await fixture.store.setFileSpaceItemGrant({
+      teamID: fixture.teamID, workspaceID: fixture.workspaceID, fileSpaceID: fixture.fileSpaceID,
+      itemID: shared.id, userID: member.userID, access: "read", token: fixture.token, now,
+    });
+
+    const originalSnapshot = fixture.store.fileSpaceSnapshot.bind(fixture.store);
+    let snapshotCalls = 0;
+    fixture.store.fileSpaceSnapshot = async (input) => {
+      snapshotCalls += 1;
+      return originalSnapshot(input);
+    };
+
+    const allowed = await postJSON(fixture.app, "/v1/storage/grants", {
+      teamID: fixture.teamID, workspaceID: fixture.workspaceID, fileSpaceID: fixture.fileSpaceID,
+      deviceID: member.deviceID, target: "object", operation: "download",
+      relativePath: sharedKey.slice(fixture.objectPrefix.length + 1),
+    }, member.token);
+    expect(allowed.status).toBe(200);
+
+    const denied = await postJSON(fixture.app, "/v1/storage/grants", {
+      teamID: fixture.teamID, workspaceID: fixture.workspaceID, fileSpaceID: fixture.fileSpaceID,
+      deviceID: member.deviceID, target: "object", operation: "download",
+      relativePath: privateKey.slice(fixture.objectPrefix.length + 1),
+    }, member.token);
+    expect(denied.status).toBe(403);
+    expect(snapshotCalls).toBe(0);
+  });
+
+  it("paginates /items with parentItemID, limit, and cursor while preserving the default response", async () => {
+    const fixture = await createFixture(new FakeFileSpaceObjectStore());
+    const rootA = await createOwnerFolder(fixture, "RootA", 0);
+    await createOwnerFolder(fixture, "RootB", 1);
+    await createOwnerFolder(fixture, "Child", 2, rootA.id);
+
+    const defaultRes = await fixture.app.request(`${fixture.basePath}/items`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    });
+    const defaultBody = await defaultRes.json() as Record<string, unknown>;
+    expect(Object.keys(defaultBody).sort()).toEqual(["items", "revision"]);
+    expect((defaultBody.items as unknown[]).length).toBe(3);
+
+    const page1 = await (await fixture.app.request(`${fixture.basePath}/items?parentItemID=root&limit=1`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { revision: number; items: Array<{ id: string; parentItemID: string | null }>; nextCursor: string | null };
+    expect(page1.revision).toBe(3);
+    expect(page1.items).toHaveLength(1);
+    expect(page1.items[0]!.parentItemID).toBeNull();
+    expect(page1.nextCursor).toBe(page1.items[0]!.id);
+
+    const page2 = await (await fixture.app.request(`${fixture.basePath}/items?parentItemID=root&limit=1&cursor=${encodeURIComponent(page1.nextCursor!)}`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { items: Array<{ id: string; parentItemID: string | null }>; nextCursor: string | null };
+    expect(page2.items).toHaveLength(1);
+    expect(page2.items[0]!.id).not.toBe(page1.items[0]!.id);
+    expect(page2.nextCursor).toBeNull();
+
+    const childPage = await (await fixture.app.request(`${fixture.basePath}/items?parentItemID=${encodeURIComponent(rootA.id)}`, {
+      headers: { Authorization: `Bearer ${fixture.token}` },
+    })).json() as { items: Array<{ name: string }>; nextCursor: string | null };
+    expect(childPage.items.map((item) => item.name)).toEqual(["Child"]);
+    expect(childPage.nextCursor).toBeNull();
+  });
+
+  it("supports case-sensitive filespaces and symlink creation", async () => {
+    const fixture = await createFixture(new FakeFileSpaceObjectStore());
+    const csResponse = await postJSON(
+      fixture.app,
+      `/v1/teams/${fixture.teamID}/workspaces/${fixture.workspaceID}/file-spaces`,
+      { name: "Linux Workspace", deviceID: "ios-test", caseSensitive: true },
+      fixture.token,
+    );
+    expect(csResponse.status).toBe(200);
+    const cs = await csResponse.json() as { fileSpace: { id: string; caseSensitive: boolean } };
+    expect(cs.fileSpace.caseSensitive).toBe(true);
+    const csBase = `/v1/teams/${fixture.teamID}/workspaces/${fixture.workspaceID}/file-spaces/${cs.fileSpace.id}`;
+
+    const upper = await postJSON(fixture.app, `${csBase}/items`, {
+      deviceID: "ios-test", idempotencyKey: "upper", baseRevision: 0,
+      kind: "folder", name: "README",
+    }, fixture.token);
+    expect(upper.status).toBe(201);
+    const lower = await postJSON(fixture.app, `${csBase}/items`, {
+      deviceID: "ios-test", idempotencyKey: "lower", baseRevision: 1,
+      kind: "folder", name: "readme",
+    }, fixture.token);
+    expect(lower.status).toBe(201);
+
+    const symlink = await postJSON(fixture.app, `${csBase}/items`, {
+      deviceID: "ios-test", idempotencyKey: "sym", baseRevision: 2,
+      kind: "symlink", name: "latest", linkTarget: "./README", mode: 0o120777,
+    }, fixture.token);
+    expect(symlink.status).toBe(201);
+    await expect(symlink.json()).resolves.toMatchObject({
+      status: "committed",
+      revision: 3,
+      item: {
+        kind: "symlink",
+        branchID: "main",
+        name: "latest",
+        linkTarget: "./README",
+        mode: 0o120777,
+      },
+    });
+
+    const defaultUpper = await postJSON(fixture.app, `${fixture.basePath}/items`, {
+      deviceID: "ios-test", idempotencyKey: "ci-upper", baseRevision: 0,
+      kind: "folder", name: "Docs",
+    }, fixture.token);
+    expect(defaultUpper.status).toBe(201);
+    const defaultLower = await postJSON(fixture.app, `${fixture.basePath}/items`, {
+      deviceID: "ios-test", idempotencyKey: "ci-lower", baseRevision: 1,
+      kind: "folder", name: "docs",
+    }, fixture.token);
+    expect(defaultLower.status).toBe(409);
   });
 });

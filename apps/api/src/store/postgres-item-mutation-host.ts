@@ -2,32 +2,34 @@ import type { FileSpaceItem } from "../contracts/files.js";
 import type { Queryable } from "../db/postgres.js";
 import type { StorageDefaults } from "./account-store.js";
 import type { FileSpaceItemMutationHost } from "./file-space-item-mutations.js";
-import type { CommittedItemMutation, PendingFileUpload, UploadingItemMutation } from "./file-space-store.js";
+import { DEFAULT_BRANCH_ID, itemNameKey, type CommittedItemMutation, type PendingFileUpload, type UploadingItemMutation } from "./file-space-store.js";
 import {
   advanceRevision,
   currentRevision,
+  deleteTombstone,
+  effectiveItemsForBranch,
+  fileSpaceItemColumns,
   fileSpaceItemFromRow,
   insertChange,
   insertFileSpaceItem,
   insertIdempotency,
+  insertTombstone,
   isDescendant,
   prefixedID,
   readIdempotency,
   recordGarbageCandidates,
   refreshedUploadingReplay,
+  registerVersion,
   requireItem,
   requireTeamQuota,
+  setBranchHead,
   updateStoredItem,
   type FileSpaceItemRow,
 } from "./postgres-account-rows.js";
 
-const ITEM_COLUMNS = `id, file_space_id, parent_item_id, kind, name, version, size_bytes,
-  content_type, modified_at, object_key, object_etag, object_version_id, chunk_size_bytes, source, workspace, bucket, region,
-  endpoint, tags, upload_status, chunks, deleted_at`;
-
 export function postgresItemMutationHost(
   client: Queryable,
-  scope: { fileSpaceID: string; teamID: string; now: Date; storage: StorageDefaults },
+  scope: { fileSpaceID: string; teamID: string; now: Date; storage: StorageDefaults; caseSensitive: boolean },
 ): FileSpaceItemMutationHost {
   return {
     replay: (operation, key, fingerprint) => readIdempotency(client, scope.fileSpaceID, key, operation, fingerprint),
@@ -69,12 +71,23 @@ export function postgresItemMutationHost(
     },
     // Create/update collisions are the unique index, not a preflight 409.
     requireUniqueSiblingName: async () => {},
+    async findSiblingByName(parentItemID, name, excludingItemID, branchID = DEFAULT_BRANCH_ID, nameKey) {
+      const row = (await client.query<FileSpaceItemRow>(`
+        SELECT ${fileSpaceItemColumns}
+        FROM supadrive_file_space_items
+        WHERE file_space_id = $1 AND branch_id = $2 AND coalesce(parent_item_id, '') = coalesce($3, '')
+          AND name_key = $4 AND deleted_at IS NULL AND ($5::text IS NULL OR id <> $5)
+        LIMIT 1
+        FOR UPDATE
+      `, [scope.fileSpaceID, branchID, parentItemID, nameKey ?? itemNameKey(name, scope.caseSensitive), excludingItemID ?? null])).rows[0];
+      return row ? fileSpaceItemFromRow(row) : null;
+    },
     requireTeamQuota: (bytes) => requireTeamQuota(client, scope.teamID, bytes, scope.now, scope.storage),
     releaseQuotaHold: async () => {},
     newPrefixedID: (kind) => prefixedID(kind),
     requireItem: (itemID) => requireItem(client, scope.fileSpaceID, itemID),
-    insertItem: (item) => insertFileSpaceItem(client, item),
-    updateItem: (item) => updateStoredItem(client, item),
+    insertItem: (item, nameKey) => insertFileSpaceItem(client, item, scope.caseSensitive, nameKey),
+    updateItem: (item, nameKey) => updateStoredItem(client, item, scope.caseSensitive, nameKey),
     async saveUpload(upload, mode) {
       if (mode === "insert") {
         await client.query(`
@@ -135,7 +148,7 @@ export function postgresItemMutationHost(
     },
     async requireTrashedItem(itemID) {
       const row = (await client.query<FileSpaceItemRow>(`
-        SELECT ${ITEM_COLUMNS}
+        SELECT ${fileSpaceItemColumns}
         FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2 AND deleted_at IS NOT NULL
         FOR UPDATE
       `, [itemID, scope.fileSpaceID])).rows[0];
@@ -147,9 +160,9 @@ export function postgresItemMutationHost(
     async restoreItem(item: FileSpaceItem) {
       const collision = (await client.query(`
         SELECT 1 FROM supadrive_file_space_items
-        WHERE file_space_id = $1 AND coalesce(parent_item_id, '') = coalesce($2, '')
-          AND lower(name) = lower($3) AND deleted_at IS NULL AND id <> $4 LIMIT 1
-      `, [scope.fileSpaceID, item.parentItemID, item.name, item.id])).rows[0];
+        WHERE file_space_id = $1 AND branch_id = $2 AND coalesce(parent_item_id, '') = coalesce($3, '')
+          AND name_key = $4 AND deleted_at IS NULL AND id <> $5 LIMIT 1
+      `, [scope.fileSpaceID, item.branchID ?? DEFAULT_BRANCH_ID, item.parentItemID, itemNameKey(item.name, scope.caseSensitive), item.id])).rows[0];
       if (collision) {
         throw new Error("resource already exists");
       }
@@ -162,5 +175,13 @@ export function postgresItemMutationHost(
       ]);
       if (result.rowCount !== 1) throw new Error("item not found");
     },
+    registerVersion: async (item, revision) => {
+      await registerVersion(client, item, revision, scope.now);
+    },
+    setBranchHead: (branchID, revision) => setBranchHead(client, scope.fileSpaceID, branchID, revision),
+    insertTombstone: (branchID, itemID, deletedAt, revision) =>
+      insertTombstone(client, scope.fileSpaceID, branchID, itemID, deletedAt, revision),
+    deleteTombstone: (branchID, itemID) => deleteTombstone(client, scope.fileSpaceID, branchID, itemID),
+    effectiveItems: (branchID) => effectiveItemsForBranch(client, scope.fileSpaceID, branchID),
   };
 }
