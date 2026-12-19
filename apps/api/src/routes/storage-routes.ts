@@ -2,6 +2,7 @@ import { HeadBucketCommand } from "@aws-sdk/client-s3";
 import type { Hono } from "hono";
 
 import { putTeamStorageConfigSchema, type TeamStorageConfigResponse } from "../contracts/storage-config.js";
+import type { StsCredentialProvider } from "../services/aws-sts.js";
 import { encryptSecretString } from "../services/envelope-crypto.js";
 import { objectStoreClient } from "../storage/object-store-client.js";
 import { sessionTokenFromAuthorization, type TeamStorageConfigRecord } from "../store/account-store.js";
@@ -9,6 +10,7 @@ import type { SupadriveRouteContext } from "./app-context.js";
 import { jsonError } from "./errors.js";
 
 export type StorageBucketValidatorInput = {
+  teamID: string;
   bucket: string;
   region: string;
   endpointURL?: string;
@@ -19,16 +21,27 @@ export type StorageBucketValidatorInput = {
 
 export type StorageBucketValidator = (input: StorageBucketValidatorInput) => Promise<void>;
 
-export async function defaultStorageBucketValidator(input: StorageBucketValidatorInput): Promise<void> {
-  if (!input.accessKeyID || !input.secretAccessKey) {
+export async function defaultStorageBucketValidator(
+  input: StorageBucketValidatorInput,
+  stsCredentialProvider?: StsCredentialProvider,
+): Promise<void> {
+  let credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+  if (input.accessKeyID && input.secretAccessKey) {
+    credentials = { accessKeyId: input.accessKeyID, secretAccessKey: input.secretAccessKey };
+  } else if (input.iamRoleArn) {
+    if (!stsCredentialProvider) {
+      throw new Error("AWS STS is not configured for iamRoleArn");
+    }
+    const assumed = await stsCredentialProvider.assumeRole({
+      roleArn: input.iamRoleArn,
+      externalId: input.teamID,
+      region: input.region,
+    });
+    credentials = { accessKeyId: assumed.accessKeyId, secretAccessKey: assumed.secretAccessKey, sessionToken: assumed.sessionToken };
+  } else {
     return;
   }
-  const client = objectStoreClient({
-    region: input.region,
-    endpointURL: input.endpointURL,
-    accessKeyId: input.accessKeyID,
-    secretAccessKey: input.secretAccessKey,
-  });
+  const client = objectStoreClient({ region: input.region, endpointURL: input.endpointURL, ...credentials });
   await client.send(new HeadBucketCommand({ Bucket: input.bucket }));
 }
 
@@ -89,10 +102,13 @@ export function registerStorageRoutes(app: Hono, ctx: SupadriveRouteContext): vo
         secretAccessKeyEnc = encryptSecretString(masterKey, input.secretAccessKey);
       }
 
-      const validator = storageBucketValidator ?? (config.nodeEnv === "test" ? undefined : defaultStorageBucketValidator);
+      const validator = storageBucketValidator ?? (config.nodeEnv === "test"
+        ? undefined
+        : (validatorInput: StorageBucketValidatorInput) => defaultStorageBucketValidator(validatorInput, ctx.stsCredentialProvider));
       if (validator) {
         try {
           await validator({
+            teamID,
             bucket: input.bucket,
             region: input.region,
             ...(input.endpointURL ? { endpointURL: input.endpointURL } : {}),

@@ -16,6 +16,7 @@ import { registerStorageRoutes, type StorageBucketValidator } from "./routes/sto
 import { registerThumbnailRoutes } from "./routes/thumbnail-routes.js";
 import { registerTeamRoutes } from "./routes/team-routes.js";
 import { RequestRateLimiter, type RateLimiter } from "./security/rate-limiter.js";
+import { createStsCredentialProvider, type StsCredentialProvider } from "./services/aws-sts.js";
 import { createKeyWrapper, deriveMasterKey, type KeyWrapper } from "./services/envelope-crypto.js";
 import { FileSpaceEventBroker } from "./services/file-space-events.js";
 import { createFileProviderPushSender, type FileProviderPushSender } from "./services/file-provider-push.js";
@@ -41,6 +42,7 @@ export type AppDependencies = {
   fileProviderPushSender?: FileProviderPushSender;
   aiSearchService?: AISearchService;
   keyWrapper?: KeyWrapper;
+  stsCredentialProvider?: StsCredentialProvider;
   storageBucketValidator?: StorageBucketValidator;
 };
 
@@ -63,6 +65,7 @@ export function createApp(deps: AppDependencies = {}): Hono {
       : undefined);
   const masterKey = deriveMasterKey(config);
   const keyWrapper = deps.keyWrapper ?? createKeyWrapper(config);
+  const stsCredentialProvider = deps.stsCredentialProvider ?? createStsCredentialProvider(config);
   const storageBucketValidator = deps.storageBucketValidator;
   const app = new Hono();
 
@@ -105,6 +108,7 @@ export function createApp(deps: AppDependencies = {}): Hono {
     aiSearchService,
     keyWrapper,
     masterKey,
+    stsCredentialProvider,
     storageBucketValidator,
     notifyCommittedRevision,
     loginCodeAddressLimit: { limit: 10, windowMs: 60 * 60 * 1_000 },

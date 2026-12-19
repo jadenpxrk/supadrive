@@ -7,7 +7,7 @@ import type { ApiConfig } from "../config.js";
 import { legacyControlManifestSchema, type priorityRequestSchema } from "../contracts/files.js";
 import { type StorageGrantRequest } from "../contracts/storage.js";
 import type { RateLimiter, RateLimitPolicy } from "../security/rate-limiter.js";
-import { decryptSecretString, type KeyWrapper } from "../services/envelope-crypto.js";
+import { decryptEnvelope, decryptSecretString, type KeyWrapper } from "../services/envelope-crypto.js";
 import { joinPrefix, type AccountStore, type StorageDefaults, type StorageGrantContext } from "../store/account-store.js";
 import type { ObjectStoreCredentials } from "../storage/object-store-client.js";
 import {
@@ -18,6 +18,7 @@ import {
 } from "../store/file-space-store.js";
 import type { FileSpaceObjectStore } from "../storage/file-space-object-store.js";
 import type { StorageGrantIssuer } from "../storage/storage-grant-issuer.js";
+import type { SupadriveRouteContext } from "./app-context.js";
 
 export const publicationQueue = new Map<string, Promise<void>>();
 
@@ -82,20 +83,34 @@ export function chunkCommitResponse(result: Awaited<ReturnType<AccountStore["com
   };
 }
 
-export function resolveStorageCredentials(
+export async function resolveStorageCredentials(
+  ctx: Pick<SupadriveRouteContext, "masterKey" | "stsCredentialProvider">,
   grantContext: StorageGrantContext,
-  masterKey: Buffer | null,
-): ObjectStoreCredentials | undefined {
+): Promise<ObjectStoreCredentials | undefined> {
   const auth = grantContext.storageAuth;
-  if (!auth?.isCustom || !auth.accessKeyIDEnc || !auth.secretAccessKeyEnc) {
+  if (!auth?.isCustom) {
     return undefined;
   }
-  if (!masterKey) {
+  if (auth.iamRoleArn) {
+    if (!ctx.stsCredentialProvider) {
+      throw new Error("AWS STS is not configured for iamRoleArn");
+    }
+    const assumed = await ctx.stsCredentialProvider.assumeRole({
+      roleArn: auth.iamRoleArn,
+      externalId: grantContext.team.id,
+      ...(grantContext.appConfig.region ? { region: grantContext.appConfig.region } : {}),
+    });
+    return { accessKeyId: assumed.accessKeyId, secretAccessKey: assumed.secretAccessKey, sessionToken: assumed.sessionToken };
+  }
+  if (!auth.accessKeyIDEnc || !auth.secretAccessKeyEnc) {
+    return undefined;
+  }
+  if (!ctx.masterKey) {
     throw new Error("encryption master key is not configured");
   }
   return {
-    accessKeyId: decryptSecretString(masterKey, auth.accessKeyIDEnc),
-    secretAccessKey: decryptSecretString(masterKey, auth.secretAccessKeyEnc),
+    accessKeyId: decryptSecretString(ctx.masterKey, auth.accessKeyIDEnc),
+    secretAccessKey: decryptSecretString(ctx.masterKey, auth.secretAccessKeyEnc),
   };
 }
 
@@ -103,12 +118,51 @@ export async function resolveFileSpaceDek(
   store: AccountStore,
   keyWrapper: KeyWrapper,
   scope: { teamID: string; workspaceID: string; fileSpaceID: string; token: string; now: Date; storage: StorageDefaults },
-): Promise<Buffer | null> {
-  const encryption = await store.fileSpaceEncryption(scope);
+  dekVersion?: number,
+): Promise<{ dek: Buffer; dekVersion: number } | null> {
+  const encryption = await store.fileSpaceEncryptionKeyVersion({ ...scope, ...(dekVersion === undefined ? {} : { dekVersion }) });
   if (encryption.encryptionMode !== "managed_kms" || !encryption.wrappedDek) {
     return null;
   }
-  return await keyWrapper.decryptDataKey(encryption.wrappedDek, encryption.kmsKeyArn ?? undefined);
+  return {
+    dek: await keyWrapper.decryptDataKey(encryption.wrappedDek, encryption.kmsKeyArn ?? undefined),
+    dekVersion: encryption.dekVersion,
+  };
+}
+
+export type FileSpaceDekResolver = (dekVersion?: number) => Promise<{ dek: Buffer; dekVersion: number } | null>;
+
+export function fileSpaceDekResolver(
+  store: AccountStore,
+  keyWrapper: KeyWrapper,
+  scope: { teamID: string; workspaceID: string; fileSpaceID: string; token: string; now: Date; storage: StorageDefaults },
+): FileSpaceDekResolver {
+  const cache = new Map<number | undefined, Promise<{ dek: Buffer; dekVersion: number } | null>>();
+  return (dekVersion) => {
+    let pending = cache.get(dekVersion);
+    if (!pending) {
+      pending = resolveFileSpaceDek(store, keyWrapper, scope, dekVersion);
+      cache.set(dekVersion, pending);
+    }
+    return pending;
+  };
+}
+
+export async function decryptThumbnail(
+  resolveDek: FileSpaceDekResolver,
+  payload: Buffer,
+  aad: string,
+  fileDekVersion: number,
+): Promise<Buffer> {
+  const primary = await resolveDek(fileDekVersion);
+  if (!primary) throw new Error("data encryption key is unavailable");
+  try {
+    return decryptEnvelope(primary.dek, payload, aad);
+  } catch (error) {
+    const current = await resolveDek();
+    if (!current || current.dekVersion === primary.dekVersion) throw error;
+    return decryptEnvelope(current.dek, payload, aad);
+  }
 }
 
 export async function authorizedObjectIdentity(

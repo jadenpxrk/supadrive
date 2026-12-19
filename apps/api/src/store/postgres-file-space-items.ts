@@ -668,16 +668,21 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     return null;
   }
 
-  async findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string } | null> {
+  async findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string; dekVersion?: number } | null> {
     await this.storageGrantContext({ ...input, minAccess: "read" });
-    const row = (await this.database.query<{ object_key: string; size_bytes: number | string; content_sha256: string }>(`
-      SELECT object_key, size_bytes, content_sha256
+    const row = (await this.database.query<{ object_key: string; size_bytes: number | string; content_sha256: string; dek_version: number | string | null }>(`
+      SELECT object_key, size_bytes, content_sha256, dek_version
       FROM supadrive_blobs
       WHERE file_space_id = $1 AND content_sha256 = $2 AND ref_count > 0
       LIMIT 1
     `, [input.fileSpaceID, input.contentSha256])).rows[0];
     if (!row) return null;
-    return { objectKey: row.object_key, sizeBytes: Number(row.size_bytes), contentSha256: row.content_sha256 };
+    return {
+      objectKey: row.object_key,
+      sizeBytes: Number(row.size_bytes),
+      contentSha256: row.content_sha256,
+      ...(row.dek_version == null ? {} : { dekVersion: Number(row.dek_version) }),
+    };
   }
 
   async createBranch(input: FileSpaceScopeInput & { name: string; fromBranchID?: string }): Promise<BranchSummary> {
@@ -904,6 +909,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
           ...(sourceItem.contentSha256 === undefined ? {} : { contentSha256: sourceItem.contentSha256 }),
           ...(sourceItem.encrypted === undefined ? {} : { encrypted: sourceItem.encrypted }),
           ...(sourceItem.encryptionIV === undefined ? {} : { encryptionIV: sourceItem.encryptionIV }),
+          ...(sourceItem.dekVersion === undefined ? {} : { dekVersion: sourceItem.dekVersion }),
           ...(sourceItem.slabOffset === undefined ? {} : { slabOffset: sourceItem.slabOffset }),
           ...(sourceItem.slabLength === undefined ? {} : { slabLength: sourceItem.slabLength }),
           ...(sourceItem.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: sourceItem.chunkSizeBytes }),
@@ -917,6 +923,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         }
         if (sourceItem.encrypted === undefined) delete nextItem.encrypted;
         if (sourceItem.encryptionIV === undefined) delete nextItem.encryptionIV;
+        if (sourceItem.dekVersion === undefined) delete nextItem.dekVersion;
         revision += 1;
         await updateStoredItem(client, nextItem, caseSensitive);
         await registerVersion(client, nextItem, revision, input.now);

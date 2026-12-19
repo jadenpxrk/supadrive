@@ -9,6 +9,8 @@ const linkTargetSchema = z.string().min(1).max(4096);
 const nameKeySchema = z.string().trim().min(1).max(255);
 const sha256Schema = z.string().min(1).max(128);
 const encryptionIVSchema = z.string().min(1).max(255);
+const dekVersionSchema = z.number().int().positive();
+const lockOwnerSchema = z.string().min(1).max(256);
 
 export const filesTreeQuerySchema = z.object({
   path: z.string().max(4096).default("/"),
@@ -44,6 +46,7 @@ export const filesPrepareUploadSchema = z.object({
   branch: branchIDSchema.optional(),
   encrypted: z.boolean().optional(),
   encryptionIV: encryptionIVSchema.optional(),
+  dekVersion: dekVersionSchema.optional(),
   encryptedSizeBytes: z.number().int().nonnegative().optional(),
   contentSha256: sha256Schema.optional(),
   nameKey: nameKeySchema.optional(),
@@ -54,6 +57,7 @@ export const filesFinalizeUploadSchema = z.object({
   branch: branchIDSchema.optional(),
   encrypted: z.boolean().optional(),
   encryptionIV: encryptionIVSchema.optional(),
+  dekVersion: dekVersionSchema.optional(),
   contentSha256: sha256Schema.optional(),
 });
 
@@ -148,6 +152,7 @@ export const filesBatchOperationSchema = z.discriminatedUnion("op", [
     mode: modeSchema.optional(),
     encrypted: z.boolean().optional(),
     encryptionIV: encryptionIVSchema.optional(),
+    dekVersion: dekVersionSchema.optional(),
     mkdirs: z.boolean().optional(),
     nameKey: nameKeySchema.optional(),
   }),
@@ -159,3 +164,53 @@ export const filesBatchSchema = z.object({
 });
 
 export type FilesBatchOperation = z.infer<typeof filesBatchOperationSchema>;
+
+export const filesEncryptionKeyQuerySchema = z.object({
+  version: z.coerce.number().int().positive().optional(),
+});
+
+export const fileLockTypeSchema = z.enum(["read", "write"]);
+
+export const acquireFileLockSchema = z.object({
+  path: pathSchema,
+  branch: branchIDSchema.optional(),
+  ownerID: lockOwnerSchema,
+  lockType: fileLockTypeSchema,
+  rangeStart: z.number().int().min(0).default(0),
+  rangeEnd: z.number().int().min(-1).default(-1),
+  ttlSeconds: z.number().int().min(1).max(300).default(30),
+}).refine((input) => input.rangeEnd === -1 || input.rangeEnd >= input.rangeStart, {
+  message: "rangeEnd must be -1 or at least rangeStart",
+  path: ["rangeEnd"],
+});
+
+export const releaseFileLockSchema = z.object({
+  path: pathSchema,
+  branch: branchIDSchema.optional(),
+  ownerID: lockOwnerSchema,
+});
+
+export const listFileLocksQuerySchema = z.object({
+  path: pathSchema,
+  branch: branchIDSchema.optional(),
+});
+
+export type FileLockType = z.infer<typeof fileLockTypeSchema>;
+
+export type FileLockRecord = {
+  fileSpaceID: string;
+  branchID: string;
+  itemID: string;
+  ownerID: string;
+  lockType: FileLockType;
+  rangeStart: number;
+  rangeEnd: number;
+  expiresAt: string;
+  updatedAt: string;
+};
+
+export type FileLockConflict = Pick<FileLockRecord, "ownerID" | "lockType" | "rangeStart" | "rangeEnd" | "expiresAt">;
+
+export type AcquireFileLockResult =
+  | { status: "acquired"; lock: FileLockRecord }
+  | { status: "conflict"; conflict: FileLockConflict };

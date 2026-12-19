@@ -84,7 +84,7 @@ export class MemoryAccountStoreCore {
     folderGrants: [],
     workspaces: new Map(),
     fileSpaces: new Map(),
-    fileSpaceWrappedDeks: new Map(),
+    fileSpaceKeys: new Map(),
     storageByTeam: new Map(),
     storageAuthByTeam: new Map(),
     accessKeys: new Map(),
@@ -634,6 +634,7 @@ export class MemoryAccountStoreCore {
       ...(item.contentSha256 === undefined ? {} : { contentSha256: item.contentSha256 }),
       ...(item.encrypted === undefined ? {} : { encrypted: item.encrypted }),
       ...(item.encryptionIV === undefined ? {} : { encryptionIV: item.encryptionIV }),
+      ...(item.dekVersion === undefined ? {} : { dekVersion: item.dekVersion }),
       ...(item.slabOffset === undefined ? {} : { slabOffset: item.slabOffset }),
       ...(item.slabLength === undefined ? {} : { slabLength: item.slabLength }),
       ...(item.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: item.chunkSizeBytes }),
@@ -650,6 +651,9 @@ export class MemoryAccountStoreCore {
         if (!existing.contentSha256 && blobSha) {
           existing.contentSha256 = blobSha;
         }
+        if (existing.dekVersion === undefined && item.dekVersion !== undefined) {
+          existing.dekVersion = item.dekVersion;
+        }
       } else {
         this.blobs.set(blobKey, {
           fileSpaceID: item.fileSpaceID,
@@ -658,6 +662,7 @@ export class MemoryAccountStoreCore {
           sizeBytes,
           refCount: 1,
           createdAt: now.toISOString(),
+          ...(item.dekVersion === undefined ? {} : { dekVersion: item.dekVersion }),
         });
       }
     }

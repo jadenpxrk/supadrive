@@ -206,6 +206,7 @@ export const fileSpaceItemSchema = z.object({
   originItemID: idSchema.nullable().optional(),
   encrypted: z.boolean().optional(),
   encryptionIV: z.string().min(1).optional(),
+  dekVersion: z.number().int().positive().optional(),
   slabOffset: z.number().int().nonnegative().optional(),
   slabLength: z.number().int().positive().optional(),
   chunkSizeBytes: z.number().int().positive().optional(),

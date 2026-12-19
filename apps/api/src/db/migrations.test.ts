@@ -19,6 +19,53 @@ describe("database migrations", () => {
     }
   });
 
+  it("backfills managed filespace keys and adds lock and key version tables", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      await database.query(`INSERT INTO supadrive_users (id, email, created_at) VALUES ('user-1', 'owner@example.com', '2026-01-01')`);
+      await database.query(`INSERT INTO supadrive_teams (id, name, plan, quota_bytes, created_at) VALUES ('team-a', 'Team A', 'starter', 0, '2026-01-01')`);
+      await database.query(`INSERT INTO supadrive_team_memberships (team_id, user_id, role, created_at) VALUES ('team-a', 'user-1', 'owner', '2026-01-01')`);
+      await database.query(`INSERT INTO supadrive_workspaces (id, team_id, name, created_at) VALUES ('workspace-a', 'team-a', 'Main', '2026-01-01')`);
+      await database.query(`
+        INSERT INTO supadrive_file_spaces (id, team_id, workspace_id, name, created_by, created_at, encryption_mode, kms_key_arn, wrapped_dek, dek_version)
+        VALUES
+          ('fs-kms', 'team-a', 'workspace-a', 'Vault', 'user-1', '2026-01-01', 'managed_kms', 'arn:aws:kms:us-east-1:111122223333:key/a', 'local:wrapped', 1),
+          ('fs-plain', 'team-a', 'workspace-a', 'Plain', 'user-1', '2026-01-01', 'none', NULL, NULL, 1)
+      `);
+      const backfill = migrations.find((migration) => migration.id === "025_dek_rotation_and_locks")!.sql as string[];
+      await database.query(backfill[1]!);
+      await database.query(backfill[1]!);
+      const keys = await database.query<{ file_space_id: string; dek_version: number; wrapped_dek: string; kms_key_arn: string | null }>(
+        "SELECT file_space_id, dek_version, wrapped_dek, kms_key_arn FROM supadrive_file_space_keys",
+      );
+      expect(keys.rows.map((row) => ({ ...row, dek_version: Number(row.dek_version) }))).toEqual([
+        { file_space_id: "fs-kms", dek_version: 1, wrapped_dek: "local:wrapped", kms_key_arn: "arn:aws:kms:us-east-1:111122223333:key/a" },
+      ]);
+      await database.query(`
+        INSERT INTO supadrive_file_space_items (id, file_space_id, kind, name, name_key, version, modified_at, encrypted, dek_version)
+        VALUES ('item-1', 'fs-kms', 'file', 'a.txt', 'a.txt', 1, '2026-01-01', true, 2)
+      `);
+      await database.query(`
+        INSERT INTO supadrive_blobs (file_space_id, object_key, content_sha256, size_bytes, ref_count, created_at, dek_version)
+        VALUES ('fs-kms', 'objects/a', 'sha-a', 1, 1, '2026-01-01', 2)
+      `);
+      expect((await database.query<{ dek_version: number }>("SELECT dek_version FROM supadrive_blobs")).rows.map((row) => Number(row.dek_version))).toEqual([2]);
+      await database.query(`
+        INSERT INTO supadrive_file_locks (file_space_id, branch_id, item_id, owner_id, lock_type, expires_at)
+        VALUES ('fs-kms', 'main', 'item-1', 'vm-a', 'write', '2026-01-01T00:00:30Z')
+      `);
+      const lock = await database.query<{ range_start: number; range_end: number }>("SELECT range_start, range_end FROM supadrive_file_locks");
+      expect(lock.rows.map((row) => [Number(row.range_start), Number(row.range_end)])).toEqual([[0, -1]]);
+      await expect(database.query(`
+        INSERT INTO supadrive_file_locks (file_space_id, branch_id, item_id, owner_id, lock_type, expires_at)
+        VALUES ('fs-kms', 'main', 'item-1', 'vm-b', 'exclusive', '2026-01-01T00:00:30Z')
+      `)).rejects.toThrow();
+    } finally {
+      await database.close();
+    }
+  });
+
   it("enforces same-team and same-filespace relationships", async () => {
     const database = testDatabase();
     try {

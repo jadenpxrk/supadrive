@@ -6,6 +6,7 @@ import type { EmailSender } from "../email/email-sender.js";
 import type { FileProviderPushSender } from "../services/file-provider-push.js";
 import type { FileSpaceEventBroker } from "../services/file-space-events.js";
 import type { AISearchService } from "../services/ai-search.js";
+import type { StsCredentialProvider } from "../services/aws-sts.js";
 import type { KeyWrapper } from "../services/envelope-crypto.js";
 import type { RateLimiter, RateLimitPolicy } from "../security/rate-limiter.js";
 import type { AccountStore } from "../store/account-store.js";
@@ -33,6 +34,7 @@ export type SupadriveRouteContext = {
   aiSearchService?: AISearchService;
   keyWrapper: KeyWrapper;
   masterKey: Buffer | null;
+  stsCredentialProvider?: StsCredentialProvider;
   storageBucketValidator?: StorageBucketValidator;
   notifyCommittedRevision: (
     scope: ReturnType<typeof fileSpaceScope> & { branchID?: string },

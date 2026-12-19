@@ -14,7 +14,11 @@ import {
   filesRenameSchema,
   filesStatQuerySchema,
   filesSymlinkSchema,
+  filesEncryptionKeyQuerySchema,
   filesTreeQuerySchema,
+  listFileLocksQuerySchema,
+  releaseFileLockSchema,
+  acquireFileLockSchema,
   type FilesBatchOperation,
 } from "../contracts/files-api.js";
 import { fileSpaceEventsQuerySchema, type FileSpaceItem } from "../contracts/files.js";
@@ -247,6 +251,7 @@ async function upsertFileItem(
     reuseObjectKey?: string;
     encrypted?: boolean;
     encryptionIV?: string;
+    dekVersion?: number;
     encryptedSizeBytes?: number;
     slabOffset?: number;
     slabLength?: number;
@@ -280,6 +285,7 @@ async function upsertFileItem(
     ...(input.reuseObjectKey ? { reuseObjectKey: input.reuseObjectKey } : {}),
     ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
     ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+    ...(input.dekVersion === undefined ? {} : { dekVersion: input.dekVersion }),
     ...(input.encryptedSizeBytes === undefined ? {} : { encryptedSizeBytes: input.encryptedSizeBytes }),
     ...(input.slabOffset === undefined ? {} : { slabOffset: input.slabOffset }),
     ...(input.slabLength === undefined ? {} : { slabLength: input.slabLength }),
@@ -328,12 +334,15 @@ async function commitInlineFile(
   if (!storage.bucket || !storage.region || !storage.objectPrefix) {
     throw new Error("filespace object store is not configured");
   }
-  const credentials = resolveStorageCredentials(target.grantContext, ctx.masterKey);
+  const credentials = await resolveStorageCredentials(ctx, target.grantContext);
   const isManagedEncrypted = target.grantContext.fileSpace.encryptionMode === "managed_kms";
   const contentType = input.contentType ?? "application/octet-stream";
   const contentSha256 = createHash("sha256").update(input.bytes).digest("hex");
   const existingBlob = await ctx.store.findBlobBySha256({ ...target.scope, contentSha256 });
+  const currentDek = isManagedEncrypted ? await resolveFileSpaceDek(ctx.store, ctx.keyWrapper, target.scope) : null;
+  if (isManagedEncrypted && !currentDek) throw new Error("data encryption key is unavailable");
   const encrypted = isManagedEncrypted ? true : undefined;
+  const dekVersion = currentDek ? (existingBlob ? (existingBlob.dekVersion ?? 1) : currentDek.dekVersion) : undefined;
 
   const { prepared, created, snapshotRevision } = await upsertFileItem(ctx, target, {
     segments: input.segments,
@@ -344,6 +353,7 @@ async function commitInlineFile(
     contentSha256,
     reuseObjectKey: existingBlob?.objectKey,
     encrypted,
+    dekVersion,
     mode: input.mode,
     nameKey: input.nameKey,
     objectPrefix: storage.objectPrefix,
@@ -360,11 +370,9 @@ async function commitInlineFile(
   }
 
   let bodyToStore: Uint8Array = input.bytes;
-  if (isManagedEncrypted) {
-    const dek = await resolveFileSpaceDek(ctx.store, ctx.keyWrapper, target.scope);
-    if (!dek) throw new Error("data encryption key is unavailable");
+  if (currentDek) {
     bodyToStore = encryptEnvelope(
-      dek,
+      currentDek.dek,
       Buffer.from(input.bytes),
       `${target.scope.fileSpaceID}:${prepared.upload.objectKey}`,
     );
@@ -388,6 +396,7 @@ async function commitInlineFile(
     identity,
     contentSha256,
     ...(encrypted ? { encrypted: true } : {}),
+    ...(dekVersion === undefined ? {} : { dekVersion }),
     requestFingerprint: mutationFingerprint("finalize-upload", target.deviceID, prepared.upload.id, {
       uploadID: prepared.upload.id,
     }),
@@ -426,6 +435,7 @@ async function commitSlabRef(
     contentSha256: input.contentSha256,
     encrypted: input.encrypted,
     encryptionIV: input.encryptionIV,
+    dekVersion: await encryptedDekVersion(ctx, target, input.encrypted, input.dekVersion),
     mode: input.mode,
     nameKey: input.nameKey,
     objectPrefix: storage.objectPrefix,
@@ -435,6 +445,21 @@ async function commitSlabRef(
     throw new Error("unexpected upload state");
   }
   return result;
+}
+
+async function encryptedDekVersion(
+  ctx: SupadriveRouteContext,
+  target: FilesTarget,
+  encrypted: boolean | undefined,
+  requested: number | undefined,
+): Promise<number | undefined> {
+  if (!encrypted) return undefined;
+  if (target.grantContext.fileSpace.encryptionMode !== "managed_kms") return requested;
+  const key = await ctx.store.fileSpaceEncryptionKeyVersion({
+    ...target.scope,
+    ...(requested === undefined ? {} : { dekVersion: requested }),
+  });
+  return key.dekVersion;
 }
 
 async function performMkdir(
@@ -658,9 +683,13 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
 
   app.get("/v1/files/encryption/key", async (context) => {
     try {
+      const query = filesEncryptionKeyQuerySchema.parse(context.req.query());
       const resolved = await resolveFilesTarget(context, ctx, "read");
       if (resolved instanceof Response) return resolved;
-      const encryption = await store.fileSpaceEncryption(resolved.scope);
+      const encryption = await store.fileSpaceEncryptionKeyVersion({
+        ...resolved.scope,
+        ...(query.version === undefined ? {} : { dekVersion: query.version }),
+      });
       context.header("Cache-Control", "no-store");
       if (encryption.encryptionMode === "none" || encryption.encryptionMode === "client_e2ee") {
         return context.json({
@@ -682,6 +711,59 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
     }
   });
 
+  const lockScope = async (target: FilesTarget, path: string, minAccess: "read" | "write") => {
+    const { item } = await resolvePathItem(ctx, target, path);
+    return { ...target.scope, minAccess, branchID: target.branchID, itemID: item.originItemID ?? item.id };
+  };
+
+  app.post("/v1/files/locks/acquire", async (context) => {
+    try {
+      const input = acquireFileLockSchema.parse(await context.req.json());
+      const minAccess = input.lockType === "write" ? "write" : "read";
+      const resolved = await resolveFilesTarget(context, ctx, minAccess, input.branch);
+      if (resolved instanceof Response) return resolved;
+      const result = await store.acquireFileLock({
+        ...await lockScope(resolved, input.path, minAccess),
+        ownerID: input.ownerID,
+        lockType: input.lockType,
+        rangeStart: input.rangeStart,
+        rangeEnd: input.rangeEnd,
+        ttlSeconds: input.ttlSeconds,
+      });
+      if (result.status === "conflict") {
+        return context.json({ error: "file is locked", code: "file_locked", conflict: result.conflict }, 409);
+      }
+      return context.json({ lock: result.lock });
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/files/locks/release", async (context) => {
+    try {
+      const input = releaseFileLockSchema.parse(await context.req.json());
+      const resolved = await resolveFilesTarget(context, ctx, "read", input.branch);
+      if (resolved instanceof Response) return resolved;
+      return context.json(await store.releaseFileLock({
+        ...await lockScope(resolved, input.path, "read"),
+        ownerID: input.ownerID,
+      }));
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.get("/v1/files/locks", async (context) => {
+    try {
+      const query = listFileLocksQuerySchema.parse(context.req.query());
+      const resolved = await resolveFilesTarget(context, ctx, "read", query.branch);
+      if (resolved instanceof Response) return resolved;
+      return context.json({ locks: await store.listFileLocks(await lockScope(resolved, query.path, "read")) });
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
   app.get("/v1/files/events", async (context) => {
     try {
       const query = fileSpaceEventsQuerySchema.parse(context.req.query());
@@ -692,7 +774,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         store,
         resolved.grantContext,
         resolved.scope,
-        resolveStorageCredentials(resolved.grantContext, ctx.masterKey),
+        await resolveStorageCredentials(ctx, resolved.grantContext),
       );
       const subscription = ctx.fileSpaceEvents.subscribe(resolved.scope.fileSpaceID);
       return streamSSE(context, async (stream) => {
@@ -740,7 +822,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       if (!storage.bucket || !storage.region || !storage.objectPrefix) {
         throw new Error("storage grant issuer is not configured");
       }
-      const credentials = resolveStorageCredentials(resolved.grantContext, ctx.masterKey);
+      const credentials = await resolveStorageCredentials(ctx, resolved.grantContext);
       await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, credentials);
       const slabID = randomUUID();
       const objectKey = joinPrefix(storage.objectPrefix, "slabs", `${slabID}.slab`);
@@ -852,7 +934,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       if (!storage.bucket || !storage.region) {
         throw new Error("storage grant issuer is not configured");
       }
-      const credentials = resolveStorageCredentials(resolved.grantContext, ctx.masterKey);
+      const credentials = await resolveStorageCredentials(ctx, resolved.grantContext);
       const isSlab = item.slabOffset !== undefined && item.slabLength !== undefined;
       const shouldDecrypt = resolved.grantContext.fileSpace.encryptionMode === "managed_kms" && Boolean(item.encrypted);
       if (query.redirect !== "false" && (shouldDecrypt || isSlab)) {
@@ -877,14 +959,14 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         }
         let body: Uint8Array;
         if (shouldDecrypt) {
-          const dek = await resolveFileSpaceDek(store, ctx.keyWrapper, resolved.scope);
-          if (!dek) {
+          const key = await resolveFileSpaceDek(store, ctx.keyWrapper, resolved.scope, item.dekVersion ?? 1);
+          if (!key) {
             throw new Error("data encryption key is unavailable");
           }
           const aad = isSlab
             ? `${resolved.scope.fileSpaceID}:${item.objectKey}:${item.slabOffset}`
             : `${resolved.scope.fileSpaceID}:${item.objectKey}`;
-          body = new Uint8Array(decryptEnvelope(dek, Buffer.from(payload), aad));
+          body = new Uint8Array(decryptEnvelope(key.dek, Buffer.from(payload), aad));
         } else {
           body = new Uint8Array(payload);
         }
@@ -933,7 +1015,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
           code: "client_e2ee_forbidden",
         }, 403);
       }
-      const credentials = resolveStorageCredentials(resolved.grantContext, ctx.masterKey);
+      const credentials = await resolveStorageCredentials(ctx, resolved.grantContext);
       await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, credentials);
       const bytes = new Uint8Array(await context.req.arrayBuffer());
       const result = await commitInlineFile(ctx, resolved, {
@@ -962,7 +1044,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       if (!storage.bucket || !storage.region || !storage.objectPrefix) {
         throw new Error("storage grant issuer is not configured");
       }
-      const credentials = resolveStorageCredentials(resolved.grantContext, ctx.masterKey);
+      const credentials = await resolveStorageCredentials(ctx, resolved.grantContext);
       await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, credentials);
       const { prepared } = await upsertFileItem(ctx, resolved, {
         segments: parseSpacePath(input.path),
@@ -973,6 +1055,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         contentSha256: input.contentSha256,
         encrypted: input.encrypted,
         encryptionIV: input.encryptionIV,
+        dekVersion: await encryptedDekVersion(ctx, resolved, input.encrypted, input.dekVersion),
         encryptedSizeBytes: input.encryptedSizeBytes,
         mode: input.mode,
         nameKey: input.nameKey,
@@ -1017,7 +1100,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       if (!storage.bucket || !storage.region) {
         throw new Error("filespace object store is not configured");
       }
-      const credentials = resolveStorageCredentials(resolved.grantContext, ctx.masterKey);
+      const credentials = await resolveStorageCredentials(ctx, resolved.grantContext);
       await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, credentials);
       const upload = await store.pendingFileUpload({ ...resolved.scope, uploadID });
       const identity = await fileSpaceObjectStore.verifyUploadedObject({
@@ -1038,6 +1121,9 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         ...(input.contentSha256 === undefined ? {} : { contentSha256: input.contentSha256 }),
         ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
         ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+        ...(input.encrypted || input.dekVersion !== undefined
+          ? { dekVersion: await encryptedDekVersion(ctx, resolved, true, input.dekVersion ?? upload.item.dekVersion) }
+          : {}),
         requestFingerprint: mutationFingerprint("finalize-upload", resolved.deviceID, upload.id, input),
       });
       await notifyCommittedRevision(resolved.scope, result.revision, resolved.deviceID);
@@ -1052,7 +1138,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const input = filesMkdirSchema.parse(await context.req.json());
       const resolved = await resolveFilesTarget(context, ctx, "write", input.branch);
       if (resolved instanceof Response) return resolved;
-      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, resolveStorageCredentials(resolved.grantContext, ctx.masterKey));
+      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
       const result = await performMkdir(ctx, resolved, input);
       if (result.created) {
         await notifyCommittedRevision(resolved.scope, result.revision, resolved.deviceID);
@@ -1071,7 +1157,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const input = filesSymlinkSchema.parse(await context.req.json());
       const resolved = await resolveFilesTarget(context, ctx, "write", input.branch);
       if (resolved instanceof Response) return resolved;
-      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, resolveStorageCredentials(resolved.grantContext, ctx.masterKey));
+      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
       const result = await performSymlink(ctx, resolved, input);
       await notifyCommittedRevision(resolved.scope, result.revision, resolved.deviceID);
       return context.json(result, 201);
@@ -1085,7 +1171,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const input = filesRenameSchema.parse(await context.req.json());
       const resolved = await resolveFilesTarget(context, ctx, "write", input.branch);
       if (resolved instanceof Response) return resolved;
-      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, resolveStorageCredentials(resolved.grantContext, ctx.masterKey));
+      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
       const result = await performRename(ctx, resolved, input);
       await notifyCommittedRevision(resolved.scope, result.revision, resolved.deviceID);
       return context.json(result);
@@ -1099,7 +1185,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const query = filesDeleteQuerySchema.parse(context.req.query());
       const resolved = await resolveFilesTarget(context, ctx, "write", query.branch);
       if (resolved instanceof Response) return resolved;
-      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, resolveStorageCredentials(resolved.grantContext, ctx.masterKey));
+      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
       const result = await performDelete(ctx, resolved, {
         path: query.path,
         recursive: query.recursive === "true",
@@ -1116,7 +1202,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const input = filesBatchSchema.parse(await context.req.json());
       const resolved = await resolveFilesTarget(context, ctx, "write", input.branch);
       if (resolved instanceof Response) return resolved;
-      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, resolveStorageCredentials(resolved.grantContext, ctx.masterKey));
+      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
       const results = [];
       let revision = 0;
       for (const operation of input.operations) {

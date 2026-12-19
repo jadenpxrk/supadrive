@@ -22,7 +22,7 @@ export class MemoryFileSpaceUploads extends MemoryAccountStoreCore {
 
   async prepareFileReplacement(input: FileSpaceScopeInput & {
     deviceID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string;
-    itemID: string; sizeBytes: number; chunkSizeBytes?: number; contentType?: string; contentSha256?: string; reuseObjectKey?: string; encrypted?: boolean; encryptionIV?: string; encryptedSizeBytes?: number; slabOffset?: number; slabLength?: number; name?: string; nameKey?: string; mode?: number; parentItemID?: string | null; modifiedAt: string; objectPrefix: string;
+    itemID: string; sizeBytes: number; chunkSizeBytes?: number; contentType?: string; contentSha256?: string; reuseObjectKey?: string; encrypted?: boolean; encryptionIV?: string; dekVersion?: number; encryptedSizeBytes?: number; slabOffset?: number; slabLength?: number; name?: string; nameKey?: string; mode?: number; parentItemID?: string | null; modifiedAt: string; objectPrefix: string;
   }): Promise<UploadingItemMutation | CommittedItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
     this.requireBranchForContext(context, input.branchID);
@@ -78,7 +78,7 @@ export class MemoryFileSpaceUploads extends MemoryAccountStoreCore {
     return replay.result as CommittedItemMutation;
   }
 
-  async finalizeFileUpload(input: FileSpaceScopeInput & { uploadID: string; idempotencyKey: string; baseRevision: number; identity?: import("../storage/file-space-object-store.js").ObjectIdentity; contentSha256?: string; encrypted?: boolean; encryptionIV?: string; requestFingerprint: string }): Promise<CommittedItemMutation> {
+  async finalizeFileUpload(input: FileSpaceScopeInput & { uploadID: string; idempotencyKey: string; baseRevision: number; identity?: import("../storage/file-space-object-store.js").ObjectIdentity; contentSha256?: string; encrypted?: boolean; encryptionIV?: string; dekVersion?: number; requestFingerprint: string }): Promise<CommittedItemMutation> {
     const replay = await this.finalizedFileUpload(input);
     if (replay) return replay;
     await this.pendingFileUpload(input);

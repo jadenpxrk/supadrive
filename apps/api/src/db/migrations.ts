@@ -851,6 +851,46 @@ export const migrations: Migration[] = [
       `,
     ],
   },
+  {
+    id: "025_dek_rotation_and_locks",
+    sql: [
+      `
+      CREATE TABLE supadrive_file_space_keys (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        dek_version integer NOT NULL,
+        wrapped_dek text NOT NULL,
+        kms_key_arn text,
+        created_at timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (file_space_id, dek_version)
+      )
+      `,
+      `
+      INSERT INTO supadrive_file_space_keys (file_space_id, dek_version, wrapped_dek, kms_key_arn, created_at)
+      SELECT id, dek_version, wrapped_dek, kms_key_arn, created_at
+      FROM supadrive_file_spaces
+      WHERE wrapped_dek IS NOT NULL
+      ON CONFLICT DO NOTHING
+      `,
+      "ALTER TABLE supadrive_file_space_items ADD COLUMN IF NOT EXISTS dek_version integer",
+      "ALTER TABLE supadrive_file_versions ADD COLUMN IF NOT EXISTS dek_version integer",
+      "ALTER TABLE supadrive_blobs ADD COLUMN IF NOT EXISTS dek_version integer",
+      `
+      CREATE TABLE supadrive_file_locks (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        branch_id text NOT NULL,
+        item_id text NOT NULL,
+        owner_id text NOT NULL,
+        lock_type text NOT NULL CHECK (lock_type IN ('read', 'write')),
+        range_start bigint NOT NULL DEFAULT 0,
+        range_end bigint NOT NULL DEFAULT -1,
+        expires_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (file_space_id, branch_id, item_id, owner_id)
+      )
+      `,
+      "CREATE INDEX supadrive_file_locks_active_idx ON supadrive_file_locks (file_space_id, branch_id, item_id, expires_at)",
+    ],
+  },
 ];
 
 export async function runMigrations(database: Database): Promise<string[]> {

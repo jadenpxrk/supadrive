@@ -42,6 +42,7 @@ export type CreateFileSpaceItemStoreInput = FileSpaceScopeInput & {
   originItemID?: string | null;
   encrypted?: boolean;
   encryptionIV?: string;
+  dekVersion?: number;
   encryptedSizeBytes?: number;
   slabOffset?: number;
   slabLength?: number;
@@ -158,6 +159,7 @@ export type FileSpaceStore = {
     reuseObjectKey?: string;
     encrypted?: boolean;
     encryptionIV?: string;
+    dekVersion?: number;
     encryptedSizeBytes?: number;
     slabOffset?: number;
     slabLength?: number;
@@ -186,6 +188,7 @@ export type FileSpaceStore = {
     contentSha256?: string;
     encrypted?: boolean;
     encryptionIV?: string;
+    dekVersion?: number;
     requestFingerprint: string;
   }): Promise<CommittedItemMutation>;
   updateFileSpaceItem(input: FileSpaceScopeInput & {
@@ -242,7 +245,7 @@ export type FileSpaceStore = {
   }): Promise<FileSpaceItemPage>;
   findAuthorizedObjectIdentity(input: FileSpaceScopeInput & { objectKey: string }): Promise<{ versionID?: string; etag?: string } | null>;
   principalScopeHash(input: FileSpaceScopeInput): Promise<string>;
-  findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string } | null>;
+  findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string; dekVersion?: number } | null>;
   createBranch(input: FileSpaceScopeInput & { name: string; fromBranchID?: string }): Promise<BranchSummary>;
   listBranches(input: FileSpaceScopeInput): Promise<BranchSummary[]>;
   deleteBranch(input: FileSpaceScopeInput & { branchID: string }): Promise<void>;

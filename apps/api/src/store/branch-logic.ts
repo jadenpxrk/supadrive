@@ -17,6 +17,7 @@ export type BlobRecord = {
   sizeBytes: number;
   refCount: number;
   createdAt: string;
+  dekVersion?: number;
 };
 
 export type DeleteEvent = {
@@ -65,6 +66,7 @@ export function itemFromVersion(version: FileVersionEntry, originItemID?: string
     ...(originItemID === undefined || originItemID === null ? {} : { originItemID }),
     ...(version.encrypted ? { encrypted: true } : {}),
     ...(version.encryptionIV === undefined ? {} : { encryptionIV: version.encryptionIV }),
+    ...(version.dekVersion === undefined ? {} : { dekVersion: version.dekVersion }),
     ...(version.slabOffset === undefined ? {} : { slabOffset: version.slabOffset }),
     ...(version.slabLength === undefined ? {} : { slabLength: version.slabLength }),
     ...(version.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: version.chunkSizeBytes }),

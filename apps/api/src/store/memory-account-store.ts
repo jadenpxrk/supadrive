@@ -15,13 +15,17 @@ import type {
   User,
 } from "../contracts/account.js";
 import { fileSpaceDeletionDelayDays, fileSpaceDeletionPhrase } from "../contracts/account.js";
+import type { AcquireFileLockResult, FileLockRecord, FileLockType } from "../contracts/files-api.js";
 import { generateAccessKeySecret, isAccessKeyToken } from "../services/access-key.js";
 import {
   buildAppConfig,
   joinPrefix,
   type AccountStore,
+  type FileLockScope,
+  type FileSpaceAuthScope,
   type FileSpaceEncryptionRecord,
   type LoginCode,
+  type RotatedFileSpaceEncryptionKey,
   type SessionRecord,
   type StorageDefaults,
   type TeamStorageConfigRecord,
@@ -41,9 +45,12 @@ import {
 import { MemoryFileSpaceItems } from "./memory-file-space-items.js";
 import { prefixedID } from "./memory-account-core.js";
 import { pendingUploadObjectKeys } from "./file-space-store.js";
+import { findLockConflict } from "./file-locks.js";
 export { importLegacyItems } from "./memory-legacy-items.js";
 
 export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountStore {
+  private readonly fileLocks = new Map<string, FileLockRecord>();
+
   async createUser(input: { email: string; name?: string }): Promise<User> {
     const existingID = this.state.usersByEmail.get(input.email);
     if (existingID) {
@@ -254,7 +261,14 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     };
     this.state.fileSpaces.set(fileSpace.id, fileSpace);
     if (!existing) {
-      this.state.fileSpaceWrappedDeks.set(fileSpace.id, encryptionMode === "managed_kms" ? (input.wrappedDek ?? null) : null);
+      if (encryptionMode === "managed_kms" && input.wrappedDek) {
+        this.state.fileSpaceKeys.set(fileSpace.id, [{
+          dekVersion: 1,
+          wrappedDek: input.wrappedDek,
+          kmsKeyArn: fileSpace.kmsKeyArn ?? null,
+          createdAt: fileSpace.createdAt,
+        }]);
+      }
       this.grantWriteToTeamMembers(fileSpace.id, team.id, fileSpace.createdAt);
       this.ensureMainBranch(fileSpace.id, user.id, fileSpace.createdAt);
     }
@@ -869,13 +883,91 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     storage: StorageDefaults;
   }): Promise<FileSpaceEncryptionRecord> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const dekVersion = context.fileSpace.dekVersion ?? 1;
+    const key = this.state.fileSpaceKeys.get(context.fileSpace.id)?.find((candidate) => candidate.dekVersion === dekVersion);
     return {
       fileSpaceID: context.fileSpace.id,
       encryptionMode: context.fileSpace.encryptionMode ?? "none",
       kmsKeyArn: context.fileSpace.kmsKeyArn ?? null,
-      wrappedDek: this.state.fileSpaceWrappedDeks.get(context.fileSpace.id) ?? null,
-      dekVersion: context.fileSpace.dekVersion ?? 1,
+      wrappedDek: key?.wrappedDek ?? null,
+      dekVersion,
     };
+  }
+
+  async fileSpaceEncryptionKeyVersion(input: FileSpaceAuthScope & { dekVersion?: number }): Promise<FileSpaceEncryptionRecord> {
+    const current = await this.fileSpaceEncryption(input);
+    if (input.dekVersion === undefined || input.dekVersion === current.dekVersion) return current;
+    const key = this.state.fileSpaceKeys.get(current.fileSpaceID)?.find((candidate) => candidate.dekVersion === input.dekVersion);
+    if (!key) throw new Error("encryption key version not found");
+    return { ...current, kmsKeyArn: key.kmsKeyArn, wrappedDek: key.wrappedDek, dekVersion: key.dekVersion };
+  }
+
+  async rotateFileSpaceEncryptionKey(input: FileSpaceAuthScope & {
+    wrappedDek: string;
+    kmsKeyArn?: string | null;
+  }): Promise<RotatedFileSpaceEncryptionKey> {
+    this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const fileSpace = this.state.fileSpaces.get(context.fileSpace.id)!;
+    if (fileSpace.encryptionMode !== "managed_kms") {
+      throw new Error("encryption key rotation requires a managed_kms filespace");
+    }
+    const dekVersion = (fileSpace.dekVersion ?? 1) + 1;
+    const kmsKeyArn = input.kmsKeyArn === undefined ? (fileSpace.kmsKeyArn ?? null) : input.kmsKeyArn;
+    const keys = this.state.fileSpaceKeys.get(fileSpace.id) ?? [];
+    keys.push({ dekVersion, wrappedDek: input.wrappedDek, kmsKeyArn, createdAt: input.now.toISOString() });
+    this.state.fileSpaceKeys.set(fileSpace.id, keys);
+    this.state.fileSpaces.set(fileSpace.id, { ...fileSpace, dekVersion, kmsKeyArn });
+    return { fileSpaceID: fileSpace.id, encryptionMode: "managed_kms", kmsKeyArn, dekVersion };
+  }
+
+  async acquireFileLock(input: FileLockScope & {
+    ownerID: string;
+    lockType: FileLockType;
+    rangeStart: number;
+    rangeEnd: number;
+    ttlSeconds: number;
+  }): Promise<AcquireFileLockResult> {
+    await this.storageGrantContext(input);
+    const conflict = findLockConflict(this.activeFileLocks(input), input);
+    if (conflict) return { status: "conflict", conflict };
+    const lock: FileLockRecord = {
+      fileSpaceID: input.fileSpaceID,
+      branchID: input.branchID,
+      itemID: input.itemID,
+      ownerID: input.ownerID,
+      lockType: input.lockType,
+      rangeStart: input.rangeStart,
+      rangeEnd: input.rangeEnd,
+      expiresAt: new Date(input.now.getTime() + input.ttlSeconds * 1_000).toISOString(),
+      updatedAt: input.now.toISOString(),
+    };
+    this.fileLocks.set(fileLockKey(input, input.ownerID), lock);
+    return { status: "acquired", lock };
+  }
+
+  async releaseFileLock(input: FileLockScope & { ownerID: string }): Promise<{ released: boolean }> {
+    await this.storageGrantContext(input);
+    this.activeFileLocks(input);
+    return { released: this.fileLocks.delete(fileLockKey(input, input.ownerID)) };
+  }
+
+  async listFileLocks(input: FileLockScope): Promise<FileLockRecord[]> {
+    await this.storageGrantContext(input);
+    return this.activeFileLocks(input)
+      .sort((a, b) => a.rangeStart - b.rangeStart || a.ownerID.localeCompare(b.ownerID));
+  }
+
+  private activeFileLocks(input: FileLockScope): FileLockRecord[] {
+    const active: FileLockRecord[] = [];
+    for (const [key, lock] of this.fileLocks) {
+      if (Date.parse(lock.expiresAt) <= input.now.getTime()) {
+        this.fileLocks.delete(key);
+      } else if (lock.fileSpaceID === input.fileSpaceID && lock.branchID === input.branchID && lock.itemID === input.itemID) {
+        active.push(lock);
+      }
+    }
+    return active;
   }
 
   private requireTeamOwnerSession(teamID: string, token: string, now: Date): void {
@@ -981,4 +1073,8 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
       updatedAt,
     };
   }
+}
+
+function fileLockKey(scope: FileLockScope, ownerID: string): string {
+  return [scope.fileSpaceID, scope.branchID, scope.itemID, ownerID].join("\0");
 }

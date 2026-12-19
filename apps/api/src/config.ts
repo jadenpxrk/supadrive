@@ -23,6 +23,7 @@ export type KmsConfig = {
   secretAccessKey?: string;
   sessionToken?: string;
   endpointURL?: string;
+  defaultKeyArn?: string;
 };
 
 export type EmailConfig = {
@@ -105,6 +106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       secretAccessKey: env.SUPADRIVE_KMS_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY,
       sessionToken: env.SUPADRIVE_KMS_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN,
       endpointURL: env.SUPADRIVE_KMS_ENDPOINT_URL,
+      defaultKeyArn: env.AWS_KMS_KEY_ARN,
     },
   };
   validateConfig(config);

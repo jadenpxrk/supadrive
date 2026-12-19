@@ -445,12 +445,17 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
     return null;
   }
 
-  async findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string } | null> {
+  async findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string; dekVersion?: number } | null> {
     await this.storageGrantContext({ ...input, minAccess: "read" });
     await this.waitForItemMutations();
     for (const blob of this.blobs.values()) {
       if (blob.fileSpaceID === input.fileSpaceID && blob.contentSha256 === input.contentSha256 && blob.refCount > 0) {
-        return { objectKey: blob.objectKey, sizeBytes: blob.sizeBytes, contentSha256: blob.contentSha256 };
+        return {
+          objectKey: blob.objectKey,
+          sizeBytes: blob.sizeBytes,
+          contentSha256: blob.contentSha256,
+          ...(blob.dekVersion === undefined ? {} : { dekVersion: blob.dekVersion }),
+        };
       }
     }
     return null;
@@ -617,6 +622,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
           ...(sourceItem.contentSha256 === undefined ? {} : { contentSha256: sourceItem.contentSha256 }),
           ...(sourceItem.encrypted === undefined ? {} : { encrypted: sourceItem.encrypted }),
           ...(sourceItem.encryptionIV === undefined ? {} : { encryptionIV: sourceItem.encryptionIV }),
+          ...(sourceItem.dekVersion === undefined ? {} : { dekVersion: sourceItem.dekVersion }),
           ...(sourceItem.slabOffset === undefined ? {} : { slabOffset: sourceItem.slabOffset }),
           ...(sourceItem.slabLength === undefined ? {} : { slabLength: sourceItem.slabLength }),
           ...(sourceItem.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: sourceItem.chunkSizeBytes }),
@@ -630,6 +636,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
         }
         if (sourceItem.encrypted === undefined) delete nextItem.encrypted;
         if (sourceItem.encryptionIV === undefined) delete nextItem.encryptionIV;
+        if (sourceItem.dekVersion === undefined) delete nextItem.dekVersion;
         revision += 1;
         this.fileSpaceItems.set(nextItem.id, nextItem);
         this.registerVersionInMemory(nextItem, revision, input.now);

@@ -58,7 +58,7 @@ export function registerBranchRoutes(app: Hono, ctx: SupadriveRouteContext): voi
         store,
         resolved.grantContext,
         resolved.scope,
-        resolveStorageCredentials(resolved.grantContext, ctx.masterKey),
+        await resolveStorageCredentials(ctx, resolved.grantContext),
       );
       const branch = await store.createBranch({
         ...resolved.scope,

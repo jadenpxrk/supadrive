@@ -22,7 +22,7 @@ export function jsonError(context: Context, error: unknown): Response {
     }, 409);
   }
   const message = error instanceof Error ? error.message : "request failed";
-  if (message.includes("delete space to confirm")) {
+  if (message.includes("delete space to confirm") || message.includes("requires a managed_kms filespace")) {
     return context.json({ error: message }, 400);
   }
   if (message.includes("not found")) {

@@ -1,6 +1,8 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 
 import type { ApiConfig } from "../config.js";
+import { ec2InstanceCredentials, instanceCredentialsEnabled, resolveAwsCredentials, type AwsCredentialSource } from "./aws-credentials.js";
+import { signAwsSigV4Request, type AwsSigV4Credentials } from "./aws-sigv4.js";
 
 const ENVELOPE_MAGIC = Buffer.from("SDE1", "ascii");
 const IV_LENGTH = 12;
@@ -107,6 +109,7 @@ export type AwsKmsKeyWrapperOptions = {
   secretAccessKey?: string;
   sessionToken?: string;
   endpointURL?: string;
+  credentials?: AwsCredentialSource;
   fetch?: typeof globalThis.fetch;
   now?: () => Date;
 };
@@ -157,71 +160,37 @@ export class AwsKmsKeyWrapper implements KeyWrapper {
   }
 
   private async callKms<T>(target: string, bodyObject: Record<string, string>, kmsKeyArn?: string): Promise<T> {
-    const accessKeyID = this.options.accessKeyID;
-    const secretAccessKey = this.options.secretAccessKey;
-    if (!accessKeyID || !secretAccessKey) {
-      throw new Error("AWS KMS credentials are not configured");
-    }
     const region = extractKmsRegion(kmsKeyArn) ?? this.options.region;
     if (!region) {
       throw new Error("AWS KMS region is not configured");
     }
-    const endpoint = this.options.endpointURL ?? `https://kms.${region}.amazonaws.com/`;
-    const url = new URL(endpoint);
-    const body = JSON.stringify(bodyObject);
-    const payloadHash = sha256Hex(body);
-    const amzDate = formatAmzDate(this.now());
-    const dateStamp = amzDate.slice(0, 8);
-    const service = "kms";
-    const headers: Record<string, string> = {
-      "content-type": "application/x-amz-json-1.1",
-      host: url.host,
-      "x-amz-content-sha256": payloadHash,
-      "x-amz-date": amzDate,
-      "x-amz-target": target,
-      ...(this.options.sessionToken ? { "x-amz-security-token": this.options.sessionToken } : {}),
-    };
-    const sortedHeaderNames = Object.keys(headers).sort();
-    const canonicalHeaders = sortedHeaderNames.map((name) => `${name}:${headers[name]}\n`).join("");
-    const signedHeaders = sortedHeaderNames.join(";");
-    const canonicalRequest = [
-      "POST",
-      url.pathname || "/",
-      url.search ? url.search.slice(1) : "",
-      canonicalHeaders,
-      signedHeaders,
-      payloadHash,
-    ].join("\n");
-    const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
-    const stringToSign = [
-      "AWS4-HMAC-SHA256",
-      amzDate,
-      credentialScope,
-      sha256Hex(canonicalRequest),
-    ].join("\n");
-    const signingKey = deriveSigV4SigningKey(secretAccessKey, dateStamp, region, service);
-    const signature = createHmac("sha256", signingKey).update(stringToSign, "utf8").digest("hex");
-    const authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyID}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-
-    const requestHeaders: Record<string, string> = {
-      "Content-Type": "application/x-amz-json-1.1",
-      "X-Amz-Content-Sha256": payloadHash,
-      "X-Amz-Date": amzDate,
-      "X-Amz-Target": target,
-      Authorization: authorization,
-      ...(this.options.sessionToken ? { "X-Amz-Security-Token": this.options.sessionToken } : {}),
-    };
-
-    const response = await this.fetchFn(url.toString(), {
-      method: "POST",
-      headers: requestHeaders,
-      body,
+    const signed = signAwsSigV4Request({
+      url: new URL(this.options.endpointURL ?? `https://kms.${region}.amazonaws.com/`),
+      service: "kms",
+      region,
+      credentials: await this.credentials(),
+      contentType: "application/x-amz-json-1.1",
+      body: JSON.stringify(bodyObject),
+      now: this.now(),
+      extraHeaders: { "x-amz-target": target },
     });
+    const response = await this.fetchFn(signed.url, { method: "POST", headers: signed.headers, body: signed.body });
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");
       throw new Error(`AWS KMS request failed (${response.status}): ${errorText}`);
     }
     return await response.json() as T;
+  }
+
+  private async credentials(): Promise<AwsSigV4Credentials> {
+    const { accessKeyID, secretAccessKey, sessionToken } = this.options;
+    if (accessKeyID && secretAccessKey) {
+      return { accessKeyID, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+    }
+    if (!this.options.credentials) {
+      throw new Error("AWS KMS credentials are not configured");
+    }
+    return await resolveAwsCredentials(this.options.credentials);
   }
 }
 
@@ -257,7 +226,13 @@ export function createKeyWrapper(config: ApiConfig): KeyWrapper {
   const local = new LocalMasterKeyWrapper(masterKey);
   const awsKms = config.kms?.accessKeyID && config.kms?.secretAccessKey
     ? new AwsKmsKeyWrapper(config.kms)
-    : undefined;
+    : instanceCredentialsEnabled(config)
+      ? new AwsKmsKeyWrapper({
+        ...config.kms,
+        region: config.kms?.region || config.storage.region,
+        credentials: ec2InstanceCredentials(),
+      })
+      : undefined;
   return new CompositeKeyWrapper(local, awsKms);
 }
 
@@ -274,23 +249,4 @@ function assertKeyLength(key: Buffer, label: string): void {
   if (key.byteLength !== DEK_LENGTH) {
     throw new Error(`${label} must be ${DEK_LENGTH} bytes`);
   }
-}
-
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
-
-function hmac(key: Buffer | string, value: string): Buffer {
-  return createHmac("sha256", key).update(value, "utf8").digest();
-}
-
-function deriveSigV4SigningKey(secretAccessKey: string, dateStamp: string, region: string, service: string): Buffer {
-  const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp);
-  const kRegion = hmac(kDate, region);
-  const kService = hmac(kRegion, service);
-  return hmac(kService, "aws4_request");
-}
-
-function formatAmzDate(date: Date): string {
-  return date.toISOString().replace(/[:-]|\.\d{3}/g, "");
 }

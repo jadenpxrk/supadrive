@@ -70,6 +70,7 @@ export type FileVersionEntry = {
   contentSha256?: string;
   encrypted?: boolean;
   encryptionIV?: string;
+  dekVersion?: number;
   slabOffset?: number;
   slabLength?: number;
   chunkSizeBytes?: number;

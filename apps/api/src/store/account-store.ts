@@ -16,6 +16,7 @@ import type {
   User,
   Workspace,
 } from "../contracts/account.js";
+import type { AcquireFileLockResult, FileLockRecord, FileLockType } from "../contracts/files-api.js";
 import type { FileSpaceStore } from "./file-space-store.js";
 import type { StoredFolderGrant } from "./folder-access.js";
 
@@ -74,6 +75,20 @@ export type AccountStore = FileSpaceStore & {
     now: Date;
     storage: StorageDefaults;
   }): Promise<FileSpaceEncryptionRecord>;
+  fileSpaceEncryptionKeyVersion(input: FileSpaceAuthScope & { dekVersion?: number }): Promise<FileSpaceEncryptionRecord>;
+  rotateFileSpaceEncryptionKey(input: FileSpaceAuthScope & {
+    wrappedDek: string;
+    kmsKeyArn?: string | null;
+  }): Promise<RotatedFileSpaceEncryptionKey>;
+  acquireFileLock(input: FileLockScope & {
+    ownerID: string;
+    lockType: FileLockType;
+    rangeStart: number;
+    rangeEnd: number;
+    ttlSeconds: number;
+  }): Promise<AcquireFileLockResult>;
+  releaseFileLock(input: FileLockScope & { ownerID: string }): Promise<{ released: boolean }>;
+  listFileLocks(input: FileLockScope): Promise<FileLockRecord[]>;
   teamStorageConfig(input: {
     teamID: string;
     token: string;
@@ -267,6 +282,30 @@ export type TeamStorageConfigRecord = StorageDefaults & TeamStorageAuth & {
   updatedAt?: string;
 };
 
+export type FileSpaceAuthScope = {
+  teamID: string;
+  workspaceID: string;
+  fileSpaceID: string;
+  token: string;
+  now: Date;
+  storage: StorageDefaults;
+};
+
+export type FileLockScope = FileSpaceAuthScope & {
+  branchID: string;
+  itemID: string;
+  minAccess: "read" | "write";
+};
+
+export type RotatedFileSpaceEncryptionKey = Omit<FileSpaceEncryptionRecord, "wrappedDek">;
+
+export type StoredFileSpaceKey = {
+  dekVersion: number;
+  wrappedDek: string;
+  kmsKeyArn: string | null;
+  createdAt: string;
+};
+
 export type FileSpaceEncryptionRecord = {
   fileSpaceID: string;
   encryptionMode: EncryptionMode;
@@ -339,7 +378,7 @@ export type StoreState = {
   folderGrants: StoredFolderGrant[];
   workspaces: Map<string, Workspace>;
   fileSpaces: Map<string, FileSpace>;
-  fileSpaceWrappedDeks: Map<string, string | null>;
+  fileSpaceKeys: Map<string, StoredFileSpaceKey[]>;
   storageByTeam: Map<string, StorageDefaults>;
   storageAuthByTeam: Map<string, TeamStorageAuth & { updatedAt?: string }>;
   accessKeys: Map<string, StoredAccessKey>;

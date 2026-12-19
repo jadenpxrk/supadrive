@@ -160,6 +160,7 @@ export async function createFileSpaceItem(
           ...(input.contentSha256 ? { contentSha256: input.contentSha256 } : {}),
           ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
           ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+          ...(input.dekVersion === undefined ? {} : { dekVersion: input.dekVersion }),
           ...(input.slabOffset === undefined ? {} : { slabOffset: input.slabOffset }),
           ...(input.slabLength === undefined ? {} : { slabLength: input.slabLength }),
           uploadStatus: "complete",
@@ -192,6 +193,7 @@ export async function createFileSpaceItem(
         ...(input.contentSha256 ? { contentSha256: input.contentSha256 } : {}),
         ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
         ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+        ...(input.dekVersion === undefined ? {} : { dekVersion: input.dekVersion }),
         modifiedAt: input.modifiedAt,
       };
       const upload: PendingFileUpload = {
@@ -268,6 +270,7 @@ export async function prepareFileReplacement(
     reuseObjectKey?: string;
     encrypted?: boolean;
     encryptionIV?: string;
+    dekVersion?: number;
     encryptedSizeBytes?: number;
     slabOffset?: number;
     slabLength?: number;
@@ -320,6 +323,7 @@ export async function prepareFileReplacement(
         ...(input.contentSha256 ? { contentSha256: input.contentSha256 } : {}),
         ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
         ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+        ...(input.dekVersion === undefined ? {} : { dekVersion: input.dekVersion }),
         ...(input.slabOffset === undefined ? {} : { slabOffset: input.slabOffset }),
         ...(input.slabLength === undefined ? {} : { slabLength: input.slabLength }),
         uploadStatus: "complete",
@@ -334,6 +338,7 @@ export async function prepareFileReplacement(
       }
       if (input.encrypted === undefined) delete nextItem.encrypted;
       if (input.encryptionIV === undefined) delete nextItem.encryptionIV;
+      if (input.dekVersion === undefined) delete nextItem.dekVersion;
       await (isCOW ? host.insertItem(nextItem, input.nameKey) : host.updateItem(nextItem, input.nameKey));
       const revision = await host.advanceRevision(activeRevision);
       await host.registerVersion(nextItem, revision);
@@ -374,6 +379,7 @@ export async function prepareFileReplacement(
       ...(input.contentSha256 ? { contentSha256: input.contentSha256 } : {}),
       ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
       ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+      ...(input.dekVersion === undefined ? {} : { dekVersion: input.dekVersion }),
       ...(input.mode === undefined ? {} : { mode: input.mode }),
       modifiedAt: input.modifiedAt,
     };
@@ -491,6 +497,7 @@ export async function finalizeFileUpload(
     contentSha256?: string;
     encrypted?: boolean;
     encryptionIV?: string;
+    dekVersion?: number;
     requestFingerprint: string;
   },
 ): Promise<CommittedItemMutation> {
@@ -555,6 +562,7 @@ export async function finalizeFileUpload(
       ...(input.contentSha256 ? { contentSha256: input.contentSha256 } : {}),
       ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
       ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+      ...(input.dekVersion === undefined ? {} : { dekVersion: input.dekVersion }),
       uploadStatus: "complete",
       chunks: [],
     };
@@ -590,6 +598,7 @@ export async function finalizeFileUpload(
       ...(input.contentSha256 ? { contentSha256: input.contentSha256 } : {}),
       ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
       ...(input.encryptionIV === undefined ? {} : { encryptionIV: input.encryptionIV }),
+      ...(input.dekVersion === undefined ? {} : { dekVersion: input.dekVersion }),
       uploadStatus: "complete",
       chunks: [],
     };

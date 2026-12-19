@@ -128,7 +128,7 @@ export function registerAuthRoutes(app: Hono, ctx: SupadriveRouteContext): void 
         });
       }
       let identity: { versionID?: string; etag?: string } = {};
-      const credentials = resolveStorageCredentials(grantContext, ctx.masterKey);
+      const credentials = await resolveStorageCredentials(ctx, grantContext);
       if (input.target === "object" && input.operation !== "upload") {
         const scope = {
           teamID: input.teamID, workspaceID: input.workspaceID, fileSpaceID: input.fileSpaceID,

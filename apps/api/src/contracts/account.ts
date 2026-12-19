@@ -114,6 +114,10 @@ export const createFileSpaceSchema = z.object({
   kmsKeyArn: z.string().trim().min(1).max(512).optional(),
 });
 
+export const rotateFileSpaceEncryptionKeySchema = z.object({
+  kmsKeyArn: z.string().trim().min(1).max(512).optional(),
+});
+
 export const teamRoleSchema = z.enum(["owner", "member"]);
 export const fileSpaceAccessSchema = z.enum(["none", "read", "write"]);
 export const grantedFileSpaceAccessSchema = z.enum(["read", "write"]);

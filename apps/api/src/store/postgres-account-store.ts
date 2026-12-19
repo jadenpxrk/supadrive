@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 
 import type { AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
 import type {
@@ -15,12 +16,16 @@ import type {
 } from "../contracts/account.js";
 import { fileSpaceDeletionDelayDays, fileSpaceDeletionPhrase } from "../contracts/account.js";
 import type { Queryable } from "../db/postgres.js";
+import type { AcquireFileLockResult, FileLockRecord, FileLockType } from "../contracts/files-api.js";
 import { generateAccessKeySecret, isAccessKeyToken } from "../services/access-key.js";
 import {
   buildAppConfig,
   type AccountStore,
+  type FileLockScope,
+  type FileSpaceAuthScope,
   type FileSpaceEncryptionRecord,
   type LoginCode,
+  type RotatedFileSpaceEncryptionKey,
   type SessionRecord,
   type StorageDefaults,
   type TeamStorageConfigRecord,
@@ -40,7 +45,10 @@ import {
 import {
   accessKeyColumns,
   accessKeyFromRow,
+  activeFileLocks,
   ensureMainBranch,
+  fileLockColumns,
+  fileLockFromRow,
   fileSpaceColumns,
   fileSpaceFromRow,
   iso,
@@ -49,12 +57,14 @@ import {
   userFromRow,
   workspaceFromRow,
   type AccessKeyRow,
+  type FileLockRow,
   type FileSpaceRow,
   type InviteRow,
   type TeamRow,
   type UserRow,
   type WorkspaceRow,
 } from "./postgres-account-rows.js";
+import { findLockConflict } from "./file-locks.js";
 import { PostgresFileSpaceItems } from "./postgres-file-space-items.js";
 
 export class PostgresAccountStore extends PostgresFileSpaceItems implements AccountStore {
@@ -320,6 +330,14 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
     `, [fileSpace.id]);
 
     await ensureMainBranch(this.database, fileSpace.id, fileSpace.createdBy, fileSpace.createdAt);
+
+    if (!existing && encryptionMode === "managed_kms" && input.wrappedDek) {
+      await this.database.query(`
+        INSERT INTO supadrive_file_space_keys (file_space_id, dek_version, wrapped_dek, kms_key_arn, created_at)
+        VALUES ($1, 1, $2, $3, $4)
+        ON CONFLICT DO NOTHING
+      `, [fileSpace.id, input.wrappedDek, fileSpace.kmsKeyArn ?? null, fileSpace.createdAt]);
+    }
 
     if (!existing) {
       await this.database.query(`
@@ -946,6 +964,97 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
     };
   }
 
+  async fileSpaceEncryptionKeyVersion(input: FileSpaceAuthScope & { dekVersion?: number }): Promise<FileSpaceEncryptionRecord> {
+    const current = await this.fileSpaceEncryption(input);
+    if (input.dekVersion === undefined || input.dekVersion === current.dekVersion) return current;
+    const row = (await this.database.query<{ wrapped_dek: string; kms_key_arn: string | null; dek_version: number | string }>(`
+      SELECT wrapped_dek, kms_key_arn, dek_version
+      FROM supadrive_file_space_keys
+      WHERE file_space_id = $1 AND dek_version = $2
+    `, [current.fileSpaceID, input.dekVersion])).rows[0];
+    if (!row) throw new Error("encryption key version not found");
+    return { ...current, kmsKeyArn: row.kms_key_arn, wrappedDek: row.wrapped_dek, dekVersion: Number(row.dek_version) };
+  }
+
+  async rotateFileSpaceEncryptionKey(input: FileSpaceAuthScope & {
+    wrappedDek: string;
+    kmsKeyArn?: string | null;
+  }): Promise<RotatedFileSpaceEncryptionKey> {
+    await this.requireTeamOwnerSession(input.teamID, input.token, input.now);
+    await this.storageGrantContext({ ...input, minAccess: "read" });
+    return await this.database.transaction(async (client) => {
+      const row = (await client.query<{ encryption_mode: EncryptionMode; kms_key_arn: string | null; dek_version: number | string }>(`
+        SELECT encryption_mode, kms_key_arn, dek_version
+        FROM supadrive_file_spaces
+        WHERE id = $1 AND team_id = $2 AND workspace_id = $3
+        FOR UPDATE
+      `, [input.fileSpaceID, input.teamID, input.workspaceID])).rows[0];
+      if (!row) throw new Error("filespace not found");
+      if (row.encryption_mode !== "managed_kms") {
+        throw new Error("encryption key rotation requires a managed_kms filespace");
+      }
+      const dekVersion = Number(row.dek_version) + 1;
+      const kmsKeyArn = input.kmsKeyArn === undefined ? row.kms_key_arn : input.kmsKeyArn;
+      await client.query(`
+        INSERT INTO supadrive_file_space_keys (file_space_id, dek_version, wrapped_dek, kms_key_arn, created_at)
+        VALUES ($1, $2, $3, $4, $5)
+      `, [input.fileSpaceID, dekVersion, input.wrappedDek, kmsKeyArn, input.now.toISOString()]);
+      await client.query(`
+        UPDATE supadrive_file_spaces SET dek_version = $2, wrapped_dek = $3, kms_key_arn = $4 WHERE id = $1
+      `, [input.fileSpaceID, dekVersion, input.wrappedDek, kmsKeyArn]);
+      return { fileSpaceID: input.fileSpaceID, encryptionMode: "managed_kms" as const, kmsKeyArn, dekVersion };
+    });
+  }
+
+  async acquireFileLock(input: FileLockScope & {
+    ownerID: string;
+    lockType: FileLockType;
+    rangeStart: number;
+    rangeEnd: number;
+    ttlSeconds: number;
+  }): Promise<AcquireFileLockResult> {
+    await this.storageGrantContext(input);
+    return await this.database.transaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock($1::integer, $2::integer)", [
+        advisoryLockKey(`${input.fileSpaceID}:${input.branchID}`),
+        advisoryLockKey(input.itemID),
+      ]);
+      const conflict = findLockConflict(await activeFileLocks(client, input), input);
+      if (conflict) return { status: "conflict" as const, conflict };
+      const expiresAt = new Date(input.now.getTime() + input.ttlSeconds * 1_000).toISOString();
+      const row = (await client.query<FileLockRow>(`
+        INSERT INTO supadrive_file_locks
+          (file_space_id, branch_id, item_id, owner_id, lock_type, range_start, range_end, expires_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        ON CONFLICT (file_space_id, branch_id, item_id, owner_id) DO UPDATE SET
+          lock_type = EXCLUDED.lock_type,
+          range_start = EXCLUDED.range_start,
+          range_end = EXCLUDED.range_end,
+          expires_at = EXCLUDED.expires_at,
+          updated_at = EXCLUDED.updated_at
+        RETURNING ${fileLockColumns}
+      `, [
+        input.fileSpaceID, input.branchID, input.itemID, input.ownerID, input.lockType,
+        input.rangeStart, input.rangeEnd, expiresAt, input.now.toISOString(),
+      ])).rows[0]!;
+      return { status: "acquired" as const, lock: fileLockFromRow(row) };
+    });
+  }
+
+  async releaseFileLock(input: FileLockScope & { ownerID: string }): Promise<{ released: boolean }> {
+    await this.storageGrantContext(input);
+    const result = await this.database.query(`
+      DELETE FROM supadrive_file_locks
+      WHERE file_space_id = $1 AND branch_id = $2 AND item_id = $3 AND owner_id = $4 AND expires_at > $5
+    `, [input.fileSpaceID, input.branchID, input.itemID, input.ownerID, input.now.toISOString()]);
+    return { released: (result.rowCount ?? 0) > 0 };
+  }
+
+  async listFileLocks(input: FileLockScope): Promise<FileLockRecord[]> {
+    await this.storageGrantContext(input);
+    return await activeFileLocks(this.database, input);
+  }
+
   private async requireTeamOwnerSession(teamID: string, token: string, now: Date): Promise<void> {
     if (isAccessKeyToken(token)) {
       throw new Error("forbidden: access keys cannot manage storage configuration");
@@ -1070,4 +1179,8 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
       updatedAt,
     };
   }
+}
+
+function advisoryLockKey(value: string): number {
+  return createHash("sha256").update(value, "utf8").digest().readInt32BE(0);
 }
