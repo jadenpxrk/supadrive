@@ -13,6 +13,7 @@ const (
 	fsCaseSensitiveSearch = 0x1
 	fsCasePreservedNames  = 0x2
 	fsUnicodeOnDisk       = 0x4
+	fsNamedStreams        = 0x40000
 
 	volumeLabel    = "Supadrive"
 	fileSystemName = "Supadrive"
@@ -145,11 +146,20 @@ func basicInfo(a posixfs.Attr) []byte {
 	return b
 }
 
-func standardInfo(a posixfs.Attr, deletePending bool) []byte {
+func (c *conn) streamSize(of *openFile, a posixfs.Attr) (uint64, bool) {
+	if of.stream == "" {
+		return endOfFile(a), a.IsDir
+	}
+	if data, ok, _ := c.streamData(of.ino, of.stream); ok {
+		return uint64(len(data)), false
+	}
+	return 0, false
+}
+
+func standardInfoSize(size uint64, isDir bool, nlink uint32, deletePending bool) []byte {
 	b := make([]byte, 24)
-	le.PutUint64(b[0:], allocationSize(a))
-	le.PutUint64(b[8:], endOfFile(a))
-	nlink := a.Nlink
+	le.PutUint64(b[0:], (size+4095)&^4095)
+	le.PutUint64(b[8:], size)
 	if nlink == 0 {
 		nlink = 1
 	}
@@ -157,18 +167,52 @@ func standardInfo(a posixfs.Attr, deletePending bool) []byte {
 	if deletePending {
 		b[20] = 1
 	}
-	if a.IsDir {
+	if isDir {
 		b[21] = 1
 	}
 	return b
 }
 
+func (c *conn) encodeStreams(a posixfs.Attr) []byte {
+	type streamEntry struct {
+		name string
+		size uint64
+	}
+	var entries []streamEntry
+	if !a.IsDir {
+		entries = append(entries, streamEntry{"::$DATA", a.Size})
+	}
+	for _, name := range c.streamNames(a.Ino) {
+		if data, ok, _ := c.streamData(a.Ino, name); ok {
+			entries = append(entries, streamEntry{":" + name + ":$DATA", uint64(len(data))})
+		}
+	}
+	var buf []byte
+	last := -1
+	for _, ent := range entries {
+		start := align8(len(buf))
+		buf = append(buf, make([]byte, start-len(buf))...)
+		if last >= 0 {
+			le.PutUint32(buf[last:], uint32(start-last))
+		}
+		name := encodeUTF16(ent.name)
+		rec := make([]byte, 24, 24+len(name))
+		le.PutUint32(rec[4:], uint32(len(name)))
+		le.PutUint64(rec[8:], ent.size)
+		le.PutUint64(rec[16:], (ent.size+4095)&^4095)
+		buf = append(buf, append(rec, name...)...)
+		last = start
+	}
+	return buf
+}
+
 func (c *conn) fileInfo(class byte, of *openFile, a posixfs.Attr) ([]byte, bool) {
+	size, isDir := c.streamSize(of, a)
 	switch class {
 	case 4:
 		return basicInfo(a), true
 	case 5:
-		return standardInfo(a, of.deleteOnClose), true
+		return standardInfoSize(size, isDir, a.Nlink, of.deleteOnClose), true
 	case 6:
 		return le.AppendUint64(nil, a.Ino), true
 	case 7, 16, 17:
@@ -178,8 +222,12 @@ func (c *conn) fileInfo(class byte, of *openFile, a posixfs.Attr) ([]byte, bool)
 	case 14:
 		return make([]byte, 8), true
 	case 18:
-		name := encodeUTF16(strings.ReplaceAll(of.path, "/", `\`))
-		b := append(basicInfo(a), standardInfo(a, of.deleteOnClose)...)
+		fullPath := strings.ReplaceAll(of.path, "/", `\`)
+		if of.stream != "" {
+			fullPath += ":" + of.stream + ":$DATA"
+		}
+		name := encodeUTF16(fullPath)
+		b := append(basicInfo(a), standardInfoSize(size, isDir, a.Nlink, of.deleteOnClose)...)
 		b = le.AppendUint64(b, a.Ino)
 		b = le.AppendUint32(b, 0)
 		b = le.AppendUint32(b, of.access)
@@ -187,20 +235,12 @@ func (c *conn) fileInfo(class byte, of *openFile, a posixfs.Attr) ([]byte, bool)
 		b = le.AppendUint32(b, uint32(len(name)))
 		return append(b, name...), false
 	case 22:
-		if a.IsDir {
-			return []byte{}, false
-		}
-		name := encodeUTF16("::$DATA")
-		b := make([]byte, 24, 24+len(name))
-		le.PutUint32(b[4:], uint32(len(name)))
-		le.PutUint64(b[8:], endOfFile(a))
-		le.PutUint64(b[16:], allocationSize(a))
-		return append(b, name...), false
+		return c.encodeStreams(a), false
 	case 34:
 		b := make([]byte, 56)
 		putTimes(b, a)
-		le.PutUint64(b[32:], allocationSize(a))
-		le.PutUint64(b[40:], endOfFile(a))
+		le.PutUint64(b[32:], (size+4095)&^4095)
+		le.PutUint64(b[40:], size)
 		le.PutUint32(b[48:], fileAttributes(a))
 		return b, true
 	case 35:
@@ -232,7 +272,7 @@ func (c *conn) fsInfo(class byte) ([]byte, bool) {
 	case 5:
 		name := encodeUTF16(fileSystemName)
 		b := make([]byte, 12, 12+len(name))
-		le.PutUint32(b[0:], fsCaseSensitiveSearch|fsCasePreservedNames|fsUnicodeOnDisk)
+		le.PutUint32(b[0:], fsCaseSensitiveSearch|fsCasePreservedNames|fsUnicodeOnDisk|fsNamedStreams)
 		le.PutUint32(b[4:], st.Namemax)
 		le.PutUint32(b[8:], uint32(len(name)))
 		return append(b, name...), false

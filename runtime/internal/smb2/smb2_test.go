@@ -702,7 +702,7 @@ func TestFileOperations(t *testing.T) {
 		}
 	}
 	attrInfo, _ := info(2, 5, 1024)
-	if binary.LittleEndian.Uint32(attrInfo) != fsCaseSensitiveSearch|fsCasePreservedNames|fsUnicodeOnDisk || decodeUTF16(attrInfo[12:]) != "Supadrive" {
+	if binary.LittleEndian.Uint32(attrInfo) != fsCaseSensitiveSearch|fsCasePreservedNames|fsUnicodeOnDisk|fsNamedStreams || decodeUTF16(attrInfo[12:]) != "Supadrive" {
 		t.Fatalf("fs attribute = %x", attrInfo)
 	}
 	for _, class := range []byte{1, 3, 4, 7, 11} {
@@ -838,5 +838,94 @@ func TestServerCloseStopsConnections(t *testing.T) {
 	}
 	if _, err := c.nc.Read(make([]byte, 1)); err == nil {
 		t.Fatal("connection still open")
+	}
+}
+
+func TestNamedStreamsBackedByXattr(t *testing.T) {
+	mem := newMemBackend()
+	e := newEngine(t, mem, false)
+	s := startServer(t, e)
+	c := ready(t, s)
+
+	queryData := func(fid []byte, infoType, class byte) []byte {
+		t.Helper()
+		resp := c.call(cmdQueryInfo, queryInfoBody(fid, infoType, class, 4096))
+		expectStatus(t, resp, statusSuccess)
+		b := respBody(resp)
+		return b[8 : 8+binary.LittleEndian.Uint32(b[4:])]
+	}
+
+	root := c.open("", dispOpen, optDirectoryFile, 0x00120089)
+	fsAttr := queryData(root, 2, 5)
+	if flags := binary.LittleEndian.Uint32(fsAttr[0:]); flags&fsNamedStreams == 0 {
+		t.Fatalf("FileFsAttributeInformation missing FILE_NAMED_STREAMS: 0x%x", flags)
+	}
+	c.closeFile(root)
+
+	doc := c.open("doc.txt", dispCreate, optNonDirectoryFile, 0x0012019F)
+	expectStatus(t, c.call(cmdWrite, writeBody(doc, 0, []byte("body"))), statusSuccess)
+	c.closeFile(doc)
+	dir := c.open("sub", dispCreate, optDirectoryFile, 0x0012019F)
+	c.closeFile(dir)
+
+	expectStatus(t, c.call(cmdCreate, createBody("doc.txt:com.apple.provenance:$DATA", dispOpen, 0, 0x00120089)), statusObjectNameNotFound)
+	sf := c.open("doc.txt:com.apple.provenance:$DATA", dispCreate, 0, 0x0012019F)
+	expectStatus(t, c.call(cmdWrite, writeBody(sf, 0, []byte("prov-data"))), statusSuccess)
+	expectStatus(t, c.call(cmdSetInfo, setInfoBody(sf, 20, binary.LittleEndian.AppendUint64(nil, 4))), statusSuccess)
+	expectStatus(t, c.call(cmdFlush, fidBody(24, 24, 8, sf)), statusSuccess)
+	c.closeFile(sf)
+
+	sf = c.open("doc.txt:com.apple.provenance:$DATA", dispOpen, 0, 0x00120089)
+	readResp := c.call(cmdRead, readBody(sf, 0, 64))
+	expectStatus(t, readResp, statusSuccess)
+	rb := respBody(readResp)
+	got := string(readResp[rb[2] : int(rb[2])+int(binary.LittleEndian.Uint32(rb[4:]))])
+	if got != "prov" {
+		t.Fatalf("stream read = %q, want prov", got)
+	}
+	std := queryData(sf, 1, 5)
+	if sz := binary.LittleEndian.Uint64(std[8:]); sz != 4 {
+		t.Fatalf("stream standard size = %d, want 4", sz)
+	}
+	c.closeFile(sf)
+
+	df := c.open("sub:com.apple.FinderInfo:$DATA", dispOpenIf, 0, 0x0012019F)
+	expectStatus(t, c.call(cmdWrite, writeBody(df, 0, []byte("dir-meta"))), statusSuccess)
+	c.closeFile(df)
+
+	base := c.open("doc.txt", dispOpen, 0, 0x00120089)
+	streamsBuf := queryData(base, 1, 22)
+	var streamNames []string
+	for off := 0; off < len(streamsBuf); {
+		next := int(binary.LittleEndian.Uint32(streamsBuf[off:]))
+		nlen := int(binary.LittleEndian.Uint32(streamsBuf[off+4:]))
+		streamNames = append(streamNames, decodeUTF16(streamsBuf[off+24:off+24+nlen]))
+		if next == 0 {
+			break
+		}
+		off += next
+	}
+	c.closeFile(base)
+	if len(streamNames) != 2 || streamNames[0] != "::$DATA" || streamNames[1] != ":com.apple.provenance:$DATA" {
+		t.Fatalf("FileStreamInformation = %v", streamNames)
+	}
+
+	sf = c.open("doc.txt:com.apple.provenance:$DATA", dispOpen, 0, 0x00110081)
+	expectStatus(t, c.call(cmdSetInfo, setInfoBody(sf, 13, []byte{1})), statusSuccess)
+	c.closeFile(sf)
+	expectStatus(t, c.call(cmdCreate, createBody("doc.txt:com.apple.provenance:$DATA", dispOpen, 0, 0x00120089)), statusObjectNameNotFound)
+
+	if body, st := c.readAll("doc.txt"); st != statusSuccess || body != "body" {
+		t.Fatalf("base file damaged after stream delete: %q 0x%08x", body, st)
+	}
+	if err := e.FlushAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	for p := range mem.entries {
+		if strings.Contains(p, "._") || strings.Contains(p, ":") {
+			t.Fatalf("unexpected sidecar or stream object in backend: %s", p)
+		}
 	}
 }

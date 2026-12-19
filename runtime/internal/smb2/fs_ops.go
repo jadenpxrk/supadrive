@@ -1,6 +1,7 @@
 package smb2
 
 import (
+	"bytes"
 	"errors"
 	"path"
 	"strings"
@@ -35,6 +36,7 @@ const (
 type openFile struct {
 	id            [16]byte
 	path          string
+	stream        string
 	ino           uint64
 	isDir         bool
 	fh            uint64
@@ -55,12 +57,56 @@ type dirItem struct {
 	attr posixfs.Attr
 }
 
-func normalizePath(raw string) (string, bool) {
-	p := strings.TrimSuffix(strings.ReplaceAll(raw, `\`, "/"), "::$DATA")
-	if strings.Contains(p, ":") {
-		return "", false
+func splitStreamPath(raw string) (string, string, bool) {
+	s := strings.ReplaceAll(raw, `\`, "/")
+	base, rest, hasColon := strings.Cut(s, ":")
+	p := "/" + strings.Join(posixfs.SplitPath(base), "/")
+	if !hasColon {
+		return p, "", true
 	}
-	return "/" + strings.Join(posixfs.SplitPath(p), "/"), true
+	name, typ, hasType := strings.Cut(rest, ":")
+	if hasType && !strings.EqualFold(typ, "$DATA") {
+		return "", "", false
+	}
+	if strings.ContainsAny(name, ":/") {
+		return "", "", false
+	}
+	return p, name, true
+}
+
+func (c *conn) streamData(ino uint64, name string) ([]byte, bool, error) {
+	n, err := c.s.engine.Getxattr(c.s.ctx, ino, name, nil)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || statusFromErr(err) == statusUnexpectedIOError {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	buf := make([]byte, n)
+	if n > 0 {
+		if _, err := c.s.engine.Getxattr(c.s.ctx, ino, name, buf); err != nil {
+			return nil, false, err
+		}
+	}
+	return buf, true, nil
+}
+
+func (c *conn) streamNames(ino uint64) []string {
+	n, err := c.s.engine.Listxattr(c.s.ctx, ino, nil)
+	if err != nil || n == 0 {
+		return nil
+	}
+	buf := make([]byte, n)
+	if _, err := c.s.engine.Listxattr(c.s.ctx, ino, buf); err != nil {
+		return nil
+	}
+	var names []string
+	for _, part := range bytes.Split(buf, []byte{0}) {
+		if len(part) > 0 {
+			names = append(names, string(part))
+		}
+	}
+	return names
 }
 
 func splitParent(p string) (string, string) {
@@ -96,7 +142,17 @@ func (c *conn) finishClose(of *openFile) error {
 	if of.hasFh {
 		_ = e.Release(c.s.ctx, of.fh)
 	}
-	if !of.deleteOnClose || of.path == "/" {
+	if !of.deleteOnClose {
+		return nil
+	}
+	if of.stream != "" {
+		err := e.Removexattr(c.s.ctx, of.ino, of.stream)
+		if err != nil && statusFromErr(err) == statusUnexpectedIOError {
+			return nil
+		}
+		return err
+	}
+	if of.path == "/" {
 		return nil
 	}
 	parentPath, name := splitParent(of.path)
@@ -144,7 +200,7 @@ func (c *conn) create(req *request) (uint32, []byte) {
 	if !ok {
 		return statusInvalidParameter, nil
 	}
-	p, ok := normalizePath(decodeUTF16(nameRaw))
+	p, stream, ok := splitStreamPath(decodeUTF16(nameRaw))
 	if !ok {
 		return statusObjectNameNotFound, nil
 	}
@@ -166,88 +222,163 @@ func (c *conn) create(req *request) (uint32, []byte) {
 		return statusInvalidParameter, nil
 	}
 
-	of := &openFile{path: p, access: c.maximalAccess(), deleteOnClose: deleteOnClose}
+	of := &openFile{path: p, stream: stream, access: c.maximalAccess(), deleteOnClose: deleteOnClose}
 	var attr posixfs.Attr
 	action := uint32(1)
-	existing, err := e.ResolvePath(ctx, p)
-	switch {
-	case err == nil:
-		attr = existing
-		if options&optDirectoryFile != 0 && !attr.IsDir {
+	var streamSize uint64
+	if stream != "" {
+		if options&optDirectoryFile != 0 {
 			return statusNotADirectory, nil
 		}
-		if options&optNonDirectoryFile != 0 && attr.IsDir {
-			return statusFileIsADirectory, nil
-		}
-		truncate := false
-		switch disposition {
-		case dispCreate:
-			return statusObjectNameCollision, nil
-		case dispSupersede:
-			truncate, action = true, 0
-		case dispOverwrite, dispOverwriteIf:
-			truncate, action = true, 3
-		}
-		if truncate && attr.IsDir {
-			return statusInvalidParameter, nil
-		}
-		if ro && (wantsWrite || truncate || deleteOnClose) {
-			return statusAccessDenied, nil
-		}
-		if deleteOnClose && attr.IsDir && p == "/" {
-			return statusAccessDenied, nil
-		}
-		if !attr.IsDir {
-			flags := uint32(syscall.O_RDONLY)
-			if wantsWrite || truncate {
-				flags = uint32(syscall.O_RDWR)
+		baseAttr, err := e.ResolvePath(ctx, p)
+		if errors.Is(err, syscall.ENOENT) && (disposition == dispCreate || disposition == dispOpenIf || disposition == dispOverwriteIf || disposition == dispSupersede) {
+			if ro {
+				return statusAccessDenied, nil
 			}
-			if truncate {
-				flags |= uint32(syscall.O_TRUNC)
-			}
-			fh, err := e.Open(ctx, attr.Ino, flags)
-			if err != nil {
-				return statusFromErr(err), nil
-			}
-			of.fh, of.hasFh = fh, true
-			if attr, err = e.Getattr(ctx, attr.Ino); err != nil {
-				_ = e.Release(ctx, fh)
-				return statusFromErr(err), nil
-			}
-		}
-	case errors.Is(err, syscall.ENOENT):
-		if disposition == dispOpen || disposition == dispOverwrite {
-			if _, st := c.resolveParentDir(p); st != statusSuccess {
+			parent, st := c.resolveParentDir(p)
+			if st != statusSuccess {
 				return st, nil
 			}
-			return statusObjectNameNotFound, nil
+			_, name := splitParent(p)
+			createdAttr, fh, cerr := e.Create(ctx, parent.Ino, name, uint32(syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL), 0o644)
+			if cerr != nil {
+				return statusFromErr(cerr), nil
+			}
+			_ = e.Release(ctx, fh)
+			baseAttr, err = createdAttr, nil
 		}
-		if ro {
-			return statusAccessDenied, nil
+		if err != nil {
+			if errors.Is(err, syscall.ENOENT) {
+				if _, st := c.resolveParentDir(p); st != statusSuccess {
+					return st, nil
+				}
+				return statusObjectNameNotFound, nil
+			}
+			if errors.Is(err, syscall.ENOTDIR) {
+				return statusObjectPathNotFound, nil
+			}
+			return statusFromErr(err), nil
 		}
-		parent, st := c.resolveParentDir(p)
-		if st != statusSuccess {
-			return st, nil
-		}
-		_, name := splitParent(p)
-		action = 2
-		if options&optDirectoryFile != 0 {
-			attr, err = e.Mkdir(ctx, parent.Ino, name, 0o755)
-		} else {
-			var fh uint64
-			attr, fh, err = e.Create(ctx, parent.Ino, name, uint32(syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL), 0o644)
-			of.fh, of.hasFh = fh, err == nil
-		}
+		attr = baseAttr
+		data, exists, err := c.streamData(attr.Ino, stream)
 		if err != nil {
 			return statusFromErr(err), nil
 		}
-	case errors.Is(err, syscall.ENOTDIR):
-		return statusObjectPathNotFound, nil
-	default:
-		return statusFromErr(err), nil
+		if exists {
+			truncate := false
+			switch disposition {
+			case dispCreate:
+				return statusObjectNameCollision, nil
+			case dispSupersede:
+				truncate, action = true, 0
+			case dispOverwrite, dispOverwriteIf:
+				truncate, action = true, 3
+			}
+			if ro && (wantsWrite || truncate || deleteOnClose) {
+				return statusAccessDenied, nil
+			}
+			if truncate {
+				if err := e.Setxattr(ctx, attr.Ino, stream, nil, 0); err != nil {
+					return statusFromErr(err), nil
+				}
+				data = nil
+			}
+			streamSize = uint64(len(data))
+		} else {
+			if disposition == dispOpen || disposition == dispOverwrite {
+				return statusObjectNameNotFound, nil
+			}
+			if ro {
+				return statusAccessDenied, nil
+			}
+			if err := e.Setxattr(ctx, attr.Ino, stream, nil, 0); err != nil {
+				return statusFromErr(err), nil
+			}
+			action = 2
+		}
+		of.ino = attr.Ino
+		of.isDir = false
+	} else {
+		existing, err := e.ResolvePath(ctx, p)
+		switch {
+		case err == nil:
+			attr = existing
+			if options&optDirectoryFile != 0 && !attr.IsDir {
+				return statusNotADirectory, nil
+			}
+			if options&optNonDirectoryFile != 0 && attr.IsDir {
+				return statusFileIsADirectory, nil
+			}
+			truncate := false
+			switch disposition {
+			case dispCreate:
+				return statusObjectNameCollision, nil
+			case dispSupersede:
+				truncate, action = true, 0
+			case dispOverwrite, dispOverwriteIf:
+				truncate, action = true, 3
+			}
+			if truncate && attr.IsDir {
+				return statusInvalidParameter, nil
+			}
+			if ro && (wantsWrite || truncate || deleteOnClose) {
+				return statusAccessDenied, nil
+			}
+			if deleteOnClose && attr.IsDir && p == "/" {
+				return statusAccessDenied, nil
+			}
+			if !attr.IsDir {
+				flags := uint32(syscall.O_RDONLY)
+				if wantsWrite || truncate {
+					flags = uint32(syscall.O_RDWR)
+				}
+				if truncate {
+					flags |= uint32(syscall.O_TRUNC)
+				}
+				fh, err := e.Open(ctx, attr.Ino, flags)
+				if err != nil {
+					return statusFromErr(err), nil
+				}
+				of.fh, of.hasFh = fh, true
+				if attr, err = e.Getattr(ctx, attr.Ino); err != nil {
+					_ = e.Release(ctx, fh)
+					return statusFromErr(err), nil
+				}
+			}
+		case errors.Is(err, syscall.ENOENT):
+			if disposition == dispOpen || disposition == dispOverwrite {
+				if _, st := c.resolveParentDir(p); st != statusSuccess {
+					return st, nil
+				}
+				return statusObjectNameNotFound, nil
+			}
+			if ro {
+				return statusAccessDenied, nil
+			}
+			parent, st := c.resolveParentDir(p)
+			if st != statusSuccess {
+				return st, nil
+			}
+			_, name := splitParent(p)
+			action = 2
+			if options&optDirectoryFile != 0 {
+				attr, err = e.Mkdir(ctx, parent.Ino, name, 0o755)
+			} else {
+				var fh uint64
+				attr, fh, err = e.Create(ctx, parent.Ino, name, uint32(syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL), 0o644)
+				of.fh, of.hasFh = fh, err == nil
+			}
+			if err != nil {
+				return statusFromErr(err), nil
+			}
+		case errors.Is(err, syscall.ENOTDIR):
+			return statusObjectPathNotFound, nil
+		default:
+			return statusFromErr(err), nil
+		}
+		of.ino = attr.Ino
+		of.isDir = attr.IsDir
 	}
-	of.ino = attr.Ino
-	of.isDir = attr.IsDir
 
 	n := c.s.nextFile.Add(1)
 	le.PutUint64(of.id[0:], n)
@@ -269,12 +400,18 @@ func (c *conn) create(req *request) (uint32, []byte) {
 	}
 	ctxBytes := encodeCreateContexts(respContexts)
 
+	eof := endOfFile(attr)
+	alloc := allocationSize(attr)
+	if of.stream != "" {
+		eof = streamSize
+		alloc = (streamSize + 4095) &^ 4095
+	}
 	out := make([]byte, 88, 88+len(ctxBytes))
 	le.PutUint16(out[0:], 89)
 	le.PutUint32(out[4:], action)
 	putTimes(out[8:], attr)
-	le.PutUint64(out[40:], allocationSize(attr))
-	le.PutUint64(out[48:], endOfFile(attr))
+	le.PutUint64(out[40:], alloc)
+	le.PutUint64(out[48:], eof)
 	le.PutUint32(out[56:], fileAttributes(attr))
 	copy(out[64:80], of.id[:])
 	if len(ctxBytes) > 0 {
@@ -340,10 +477,18 @@ func (c *conn) close(req *request) (uint32, []byte) {
 	le.PutUint16(out[0:], 60)
 	if flags&closeFlagPostQuery != 0 && !of.deleteOnClose {
 		if attr, err := c.s.engine.Getattr(c.s.ctx, of.ino); err == nil {
+			eof := endOfFile(attr)
+			if of.stream != "" {
+				if data, ok, _ := c.streamData(of.ino, of.stream); ok {
+					eof = uint64(len(data))
+				} else {
+					eof = 0
+				}
+			}
 			le.PutUint16(out[2:], closeFlagPostQuery)
 			putTimes(out[8:], attr)
-			le.PutUint64(out[40:], allocationSize(attr))
-			le.PutUint64(out[48:], endOfFile(attr))
+			le.PutUint64(out[40:], (eof+4095)&^4095)
+			le.PutUint64(out[48:], eof)
 			le.PutUint32(out[56:], fileAttributes(attr))
 		}
 	}
@@ -357,6 +502,9 @@ func (c *conn) flush(req *request) (uint32, []byte) {
 	of, st := c.lookupOpen(req, req.body, 8)
 	if st != statusSuccess {
 		return st, nil
+	}
+	if of.stream != "" {
+		return statusSuccess, []byte{4, 0, 0, 0}
 	}
 	var err error
 	if of.hasFh {
@@ -382,15 +530,31 @@ func (c *conn) read(req *request) (uint32, []byte) {
 	if st != statusSuccess {
 		return st, nil
 	}
-	if of.isDir || !of.hasFh {
-		return statusInvalidDeviceRequest, nil
-	}
 	if length > maxIOSize || off > 1<<62 {
 		return statusInvalidParameter, nil
 	}
-	data, err := c.s.engine.Read(c.s.ctx, of.fh, int64(off), int(length))
-	if err != nil {
-		return statusFromErr(err), nil
+	var data []byte
+	if of.stream != "" {
+		all, exists, err := c.streamData(of.ino, of.stream)
+		if err != nil {
+			return statusFromErr(err), nil
+		}
+		if !exists {
+			return statusObjectNameNotFound, nil
+		}
+		if off < uint64(len(all)) {
+			end := min(off+uint64(length), uint64(len(all)))
+			data = all[off:end]
+		}
+	} else {
+		if of.isDir || !of.hasFh {
+			return statusInvalidDeviceRequest, nil
+		}
+		var err error
+		data, err = c.s.engine.Read(c.s.ctx, of.fh, int64(off), int(length))
+		if err != nil {
+			return statusFromErr(err), nil
+		}
 	}
 	if length > 0 && (len(data) == 0 || uint32(len(data)) < minimum) {
 		return statusEndOfFile, nil
@@ -414,14 +578,37 @@ func (c *conn) write(req *request) (uint32, []byte) {
 	if c.s.engine.ReadOnly() {
 		return statusAccessDenied, nil
 	}
-	if of.isDir || !of.hasFh {
-		return statusInvalidDeviceRequest, nil
-	}
 	data, ok := slice(req.msg, int(le.Uint16(b[2:])), int(le.Uint32(b[4:])))
 	if !ok {
 		return statusInvalidParameter, nil
 	}
 	off := le.Uint64(b[8:])
+	if of.stream != "" {
+		cur, _, err := c.streamData(of.ino, of.stream)
+		if err != nil {
+			return statusFromErr(err), nil
+		}
+		if off == ^uint64(0) {
+			off = uint64(len(cur))
+		}
+		if off > 1<<20 || off+uint64(len(data)) > 1<<20 {
+			return statusInvalidParameter, nil
+		}
+		end := max(len(cur), int(off)+len(data))
+		next := make([]byte, end)
+		copy(next, cur)
+		copy(next[off:], data)
+		if err := c.s.engine.Setxattr(c.s.ctx, of.ino, of.stream, next, 0); err != nil {
+			return statusFromErr(err), nil
+		}
+		out := make([]byte, 16)
+		le.PutUint16(out[0:], 17)
+		le.PutUint32(out[4:], uint32(len(data)))
+		return statusSuccess, out
+	}
+	if of.isDir || !of.hasFh {
+		return statusInvalidDeviceRequest, nil
+	}
 	if off == ^uint64(0) {
 		attr, err := c.s.engine.Getattr(c.s.ctx, of.ino)
 		if err != nil {
@@ -624,10 +811,10 @@ func (c *conn) setInfo(req *request) (uint32, []byte) {
 			return statusInvalidParameter, nil
 		}
 		del := data[0] != 0
-		if del && (e.ReadOnly() || of.path == "/") {
+		if del && (e.ReadOnly() || (of.stream == "" && of.path == "/")) {
 			return statusAccessDenied, nil
 		}
-		if del && of.isDir {
+		if del && of.stream == "" && of.isDir {
 			entries, err := e.Readdir(ctx, of.ino)
 			if err != nil {
 				return statusFromErr(err), nil
@@ -642,6 +829,25 @@ func (c *conn) setInfo(req *request) (uint32, []byte) {
 			return statusInvalidParameter, nil
 		}
 		size := le.Uint64(data)
+		if of.stream != "" {
+			if e.ReadOnly() {
+				return statusAccessDenied, nil
+			}
+			if size > 1<<20 {
+				return statusInvalidParameter, nil
+			}
+			cur, _, gerr := c.streamData(of.ino, of.stream)
+			if gerr != nil {
+				return statusFromErr(gerr), nil
+			}
+			if class == 19 && size >= uint64(len(cur)) {
+				return statusSuccess, ok2
+			}
+			next := make([]byte, size)
+			copy(next, cur)
+			err = e.Setxattr(ctx, of.ino, of.stream, next, 0)
+			break
+		}
 		if class == 19 {
 			attr, gerr := e.Getattr(ctx, of.ino)
 			if gerr != nil {
@@ -674,8 +880,8 @@ func (c *conn) rename(req *request, of *openFile, data []byte) (uint32, []byte) 
 	if !ok {
 		return statusInvalidParameter, nil
 	}
-	target, ok := normalizePath(decodeUTF16(raw))
-	if !ok || target == "/" || of.path == "/" {
+	target, stream, ok := splitStreamPath(decodeUTF16(raw))
+	if !ok || stream != "" || target == "/" || of.path == "/" || of.stream != "" {
 		return statusObjectNameInvalid, nil
 	}
 	if target == of.path {
