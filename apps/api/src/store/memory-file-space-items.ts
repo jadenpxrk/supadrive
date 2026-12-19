@@ -18,11 +18,14 @@ import * as itemMutations from "./file-space-item-mutations.js";
 import {
   BranchConflictError,
   DEFAULT_BRANCH_ID,
+  countInodeLinks,
+  resolvePathsFromSnapshot,
   type CommittedItemMutation,
   type FileSpaceGarbageCandidate,
   type FileSpaceItemPage,
   type FileSpaceScopeInput,
   type FileSpaceSnapshot,
+  type ResolvedFileSpacePaths,
   pendingUploadObjectKeys,
 } from "./file-space-store.js";
 import { prefixedID } from "./memory-account-core.js";
@@ -421,6 +424,31 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
       items,
       nextCursor: hasMore && items.length > 0 ? items[items.length - 1]!.id : null,
     };
+  }
+
+  async resolveFileSpacePaths(input: FileSpaceScopeInput & {
+    branchID?: string;
+    paths: string[][];
+    includeLinkCounts?: boolean;
+  }): Promise<ResolvedFileSpacePaths> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    await this.waitForItemMutations();
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+    const snapshot = await this.fileSpaceSnapshot({ ...input, branchID, resolvedContext: context });
+    return resolvePathsFromSnapshot(snapshot, input.paths, Boolean(context.fileSpace.caseSensitive), input.includeLinkCounts);
+  }
+
+  async fileSpaceInodeLinkCounts(input: FileSpaceScopeInput & {
+    branchID?: string;
+    inodeIDs: string[];
+  }): Promise<Record<string, number>> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    await this.waitForItemMutations();
+    const uniqueInodeIDs = [...new Set(input.inodeIDs.filter(Boolean))];
+    if (uniqueInodeIDs.length === 0) return {};
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+    const snapshot = await this.fileSpaceSnapshot({ ...input, branchID, resolvedContext: context });
+    return countInodeLinks(snapshot.items, uniqueInodeIDs);
   }
 
   async findAuthorizedObjectIdentity(input: FileSpaceScopeInput & { objectKey: string }): Promise<{ versionID?: string; etag?: string } | null> {

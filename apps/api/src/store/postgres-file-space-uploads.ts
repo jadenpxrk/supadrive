@@ -18,12 +18,14 @@ export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
     const branchID = input.branchID ?? context.accessKeyBranchID;
     await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.parentItemID);
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.createFileSpaceItem(
         postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
         { ...input, ...(branchID ? { branchID } : {}) },
       ),
     );
+    if (result.revision !== undefined) this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async prepareFileReplacement(input: FileSpaceScopeInput & {
@@ -42,12 +44,14 @@ export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
       await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.parentItemID);
     }
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.prepareFileReplacement(
         postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
         { ...input, ...(branchID ? { branchID } : {}) },
       ),
     );
+    if (result.revision !== undefined) this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async pendingFileUpload(input: FileSpaceScopeInput & { uploadID: string }): Promise<PendingFileUpload> {
@@ -77,9 +81,11 @@ export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
   async completeChunkUpload(input: FileSpaceScopeInput & { uploadID: string; index: number; idempotencyKey: string; requestFingerprint: string }): Promise<CommittedChunkMutation> {
     const context = await this.storageGrantContext(input);
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.completeChunkUpload(postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }), input),
     );
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async finalizedFileUpload(input: FileSpaceScopeInput & { idempotencyKey: string; requestFingerprint: string }): Promise<CommittedItemMutation | null> {
@@ -93,8 +99,10 @@ export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
     await this.pendingFileUpload(input);
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.finalizeFileUpload(postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }), input),
     );
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 }

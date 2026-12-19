@@ -155,7 +155,19 @@ export class MemoryAccountStoreCore {
     storage: StorageDefaults;
     minAccess?: "read" | "write";
     branchID?: string;
+    resolvedContext?: StorageGrantContext;
   }): Promise<StorageGrantContext> {
+    const minAccess = input.minAccess ?? "write";
+    if (
+      input.resolvedContext
+      && input.resolvedContext.team.id === input.teamID
+      && input.resolvedContext.workspace.id === input.workspaceID
+      && input.resolvedContext.fileSpace.id === input.fileSpaceID
+      && (input.branchID === undefined || !input.resolvedContext.accessKeyBranchID || input.resolvedContext.accessKeyBranchID === input.branchID)
+      && accessSatisfies(input.resolvedContext.verifiedMinAccess ?? "read", minAccess)
+    ) {
+      return input.resolvedContext;
+    }
     if (isAccessKeyToken(input.token)) {
       const key = await this.resolveAccessKey(input);
       if (!accessKeyCoversFileSpace(key, input)) {
@@ -164,7 +176,6 @@ export class MemoryAccountStoreCore {
       if (input.branchID !== undefined && key.branchID !== null && input.branchID !== key.branchID) {
         throw new Error("forbidden");
       }
-      const minAccess = input.minAccess ?? "write";
       if (!accessSatisfies(key.access, minAccess)) {
         throw new Error("forbidden");
       }
@@ -195,6 +206,7 @@ export class MemoryAccountStoreCore {
         accessKeyID: key.id,
         accessKeyAccess: key.access,
         ...(key.branchID ? { accessKeyBranchID: key.branchID } : {}),
+        verifiedMinAccess: key.access,
       };
     }
     const session = this.state.sessions.get(input.token);
@@ -214,7 +226,6 @@ export class MemoryAccountStoreCore {
     if (!user || !team || !workspace || !fileSpace || workspace.teamID !== team.id || fileSpace.workspaceID !== workspace.id) {
       throw new Error("filespace not found");
     }
-    const minAccess = input.minAccess ?? "write";
     if (!this.canAccessFileSpace(session.userID, fileSpace.id, minAccess)) {
       throw new Error(minAccess === "write" ? "forbidden" : "filespace not found");
     }
@@ -236,6 +247,7 @@ export class MemoryAccountStoreCore {
       storageAuth: this.state.storageAuthByTeam.get(team.id) ?? { isCustom: false },
       fullSpaceAccess: role === "owner" || accessSatisfies(spaceGrant?.access ?? "none", "read"),
       principalKind: "session",
+      verifiedMinAccess: role === "owner" || accessSatisfies(spaceGrant?.access ?? "none", "write") ? "write" : minAccess,
     };
   }
 
@@ -1008,6 +1020,12 @@ export class MemoryAccountStoreCore {
         this.deleteTombstoneInMemory(fileSpaceID, branchID, itemID);
       },
       effectiveItems: async (branchID) => this.effectiveItemsForBranch(fileSpaceID, branchID),
+      inodeSiblings: async (branchID, inodeID) =>
+        (branchID === DEFAULT_BRANCH_ID
+          ? [...this.fileSpaceItems.values()].filter((item) =>
+            item.fileSpaceID === fileSpaceID && (item.branchID ?? DEFAULT_BRANCH_ID) === branchID && !item.deletedAt)
+          : this.effectiveItemsForBranch(fileSpaceID, branchID))
+          .filter((item) => item.inodeID === inodeID && !item.deletedAt),
     };
   }
 

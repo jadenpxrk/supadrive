@@ -361,6 +361,13 @@ export function fileSpaceItemFromRow(row: FileSpaceItemRow): FileSpaceItem {
   };
 }
 
+export async function adjustFileSpaceUsedBytes(client: Queryable, fileSpaceID: string, delta: number): Promise<void> {
+  if (delta === 0) return;
+  await client.query(`
+    UPDATE supadrive_file_spaces SET used_bytes = GREATEST(0, used_bytes + $2) WHERE id = $1
+  `, [fileSpaceID, delta]);
+}
+
 export async function insertFileSpaceItem(client: Queryable, item: FileSpaceItem, caseSensitive = false, nameKey?: string): Promise<void> {
   await client.query(`
     INSERT INTO supadrive_file_space_items (
@@ -379,9 +386,19 @@ export async function insertFileSpaceItem(client: Queryable, item: FileSpaceItem
     item.uploadStatus ?? null, item.chunks ? JSON.stringify(item.chunks) : null,
     item.dekVersion ?? null, item.inodeID ?? null,
   ]);
+  if (item.kind === "file" && (item.sizeBytes ?? 0) > 0) {
+    await adjustFileSpaceUsedBytes(client, item.fileSpaceID, item.sizeBytes!);
+  }
 }
 
 export async function updateStoredItem(client: Queryable, item: FileSpaceItem, caseSensitive = false, nameKey?: string): Promise<void> {
+  let previousSizeBytes = 0;
+  if (item.kind === "file") {
+    const previous = (await client.query<{ size_bytes: number | string | null }>(`
+      SELECT size_bytes FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
+    `, [item.id, item.fileSpaceID])).rows[0];
+    previousSizeBytes = Number(previous?.size_bytes ?? 0);
+  }
   const updated = await client.query(`
     UPDATE supadrive_file_space_items SET parent_item_id = $3, name = $4,
       name_key = CASE WHEN $30::text IS NOT NULL THEN $30::text WHEN name = $4 THEN name_key ELSE $5 END,
@@ -407,6 +424,9 @@ export async function updateStoredItem(client: Queryable, item: FileSpaceItem, c
     item.inodeID ?? null,
   ]);
   if (updated.rowCount !== 1) throw new Error("item not found");
+  if (item.kind === "file") {
+    await adjustFileSpaceUsedBytes(client, item.fileSpaceID, (item.sizeBytes ?? 0) - previousSizeBytes);
+  }
 }
 
 export async function ensureMainBranch(
@@ -856,6 +876,45 @@ export async function recordGarbageCandidates(
   });
 }
 
+export async function objectKeyHasReference(client: Queryable, fileSpaceID: string, objectKey: string): Promise<boolean> {
+  if ((await client.query(`
+    SELECT 1 FROM supadrive_file_space_items WHERE file_space_id = $1 AND object_key = $2 LIMIT 1
+  `, [fileSpaceID, objectKey])).rows[0]) {
+    return true;
+  }
+  if ((await client.query(`
+    SELECT 1 FROM supadrive_file_versions WHERE file_space_id = $1 AND object_key = $2 LIMIT 1
+  `, [fileSpaceID, objectKey])).rows[0]) {
+    return true;
+  }
+  if ((await client.query(`
+    SELECT 1 FROM supadrive_blobs WHERE file_space_id = $1 AND object_key = $2 AND ref_count > 0 LIMIT 1
+  `, [fileSpaceID, objectKey])).rows[0]) {
+    return true;
+  }
+  const uploads = (await client.query<{ upload: PendingFileUpload }>(`
+    SELECT upload FROM supadrive_file_space_uploads WHERE file_space_id = $1
+  `, [fileSpaceID])).rows;
+  if (uploads.some(({ upload }) => pendingUploadObjectKeys(upload).includes(objectKey))) {
+    return true;
+  }
+  if (/\.chunk-\d{6}$/.test(objectKey)) {
+    const chunkedItems = (await client.query<{ chunks: Array<Record<string, unknown>> | null }>(`
+      SELECT chunks FROM supadrive_file_space_items WHERE file_space_id = $1 AND chunk_size_bytes IS NOT NULL
+    `, [fileSpaceID])).rows;
+    if (chunkedItems.some((item) => (item.chunks ?? []).some((chunk) => chunk.key === objectKey))) {
+      return true;
+    }
+    const chunkedVersions = (await client.query<{ chunks: Array<Record<string, unknown>> | null }>(`
+      SELECT chunks FROM supadrive_file_versions WHERE file_space_id = $1 AND chunks IS NOT NULL
+    `, [fileSpaceID])).rows;
+    if (chunkedVersions.some((version) => (version.chunks ?? []).some((chunk) => chunk.key === objectKey))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function recordGarbageObjectKeys(
   client: Queryable,
   input: {
@@ -868,37 +927,9 @@ export async function recordGarbageObjectKeys(
     storage: StorageDefaults;
   },
 ): Promise<void> {
-  const currentItems = (await client.query<{ object_key: string | null; chunks: Array<Record<string, unknown>> | null }>(`
-    SELECT object_key, chunks FROM supadrive_file_space_items WHERE file_space_id = $1
-  `, [input.fileSpaceID])).rows;
-  const currentKeys = new Set(currentItems.flatMap((current) => [
-    ...(current.object_key ? [current.object_key] : []),
-    ...(current.chunks ?? []).flatMap((chunk) => typeof chunk.key === "string" ? [chunk.key] : []),
-  ]));
-  const versionRows = (await client.query<{ object_key: string | null; chunks: Array<Record<string, unknown>> | null }>(`
-    SELECT object_key, chunks FROM supadrive_file_versions WHERE file_space_id = $1
-  `, [input.fileSpaceID])).rows;
-  for (const row of versionRows) {
-    if (row.object_key) currentKeys.add(row.object_key);
-    for (const chunk of row.chunks ?? []) {
-      if (typeof chunk.key === "string") currentKeys.add(chunk.key);
-    }
-  }
-  const blobRows = (await client.query<{ object_key: string }>(`
-    SELECT object_key FROM supadrive_blobs WHERE file_space_id = $1 AND ref_count > 0
-  `, [input.fileSpaceID])).rows;
-  for (const row of blobRows) {
-    currentKeys.add(row.object_key);
-  }
-  const uploads = (await client.query<{ upload: PendingFileUpload }>(`
-    SELECT upload FROM supadrive_file_space_uploads WHERE file_space_id = $1
-  `, [input.fileSpaceID])).rows;
-  for (const { upload } of uploads) {
-    for (const objectKey of pendingUploadObjectKeys(upload)) currentKeys.add(objectKey);
-  }
   for (const reference of input.references) {
     if (!isObjectKeyUnderPrefix(reference.key, input.storagePrefix)) continue;
-    if (currentKeys.has(reference.key)) continue;
+    if (await objectKeyHasReference(client, input.fileSpaceID, reference.key)) continue;
     await client.query(`
       INSERT INTO supadrive_file_space_garbage_candidates (
         file_space_id, team_id, object_key, object_version_id, reason, unreferenced_at,
@@ -925,15 +956,39 @@ export function isObjectKeyUnderPrefix(objectKey: string, prefix: string): boole
   return normalizedPrefix.length > 0 && objectKey.startsWith(`${normalizedPrefix}/`);
 }
 
+async function computeTeamUsage(client: Queryable, teamID: string): Promise<number> {
+  const usedRow = (await client.query<{ bytes: number | string }>(`
+    SELECT coalesce(sum(used_bytes), 0) AS bytes FROM supadrive_file_spaces WHERE team_id = $1
+  `, [teamID])).rows[0];
+  let committed = Number(usedRow?.bytes ?? 0);
+  const uploads = (await client.query<{ item_id: string | null; reserved_bytes: number | string }>(`
+    SELECT item_id, reserved_bytes FROM supadrive_file_space_uploads
+    WHERE team_id = $1 AND reserved_bytes > 0
+  `, [teamID])).rows;
+  if (uploads.length > 0) {
+    const reservedItemIDs = uploads.map((row) => row.item_id).filter((id): id is string => id !== null);
+    if (reservedItemIDs.length > 0) {
+      const reservedRow = (await client.query<{ bytes: number | string }>(`
+        SELECT coalesce(sum(size_bytes), 0) AS bytes
+        FROM supadrive_file_space_items
+        WHERE id = ANY($1::text[]) AND kind = 'file'
+      `, [reservedItemIDs])).rows[0];
+      committed -= Number(reservedRow?.bytes ?? 0);
+    }
+    const pending = uploads.reduce((total, row) => total + Number(row.reserved_bytes), 0);
+    return committed + pending;
+  }
+  return committed;
+}
+
 export async function requireTeamQuota(client: Queryable, teamID: string, reservationBytes: number, now: Date, storage: StorageDefaults): Promise<void> {
-  const team = (await client.query<{ quota_bytes: number | string }>(`SELECT quota_bytes FROM supadrive_teams WHERE id = $1 FOR UPDATE`, [teamID])).rows[0];
-  if (!team) throw new Error("team not found");
   const expired = (await client.query<{ id: string; file_space_id: string; upload: PendingFileUpload }>(`
-    SELECT u.id, u.file_space_id, u.upload FROM supadrive_file_space_uploads u
-    JOIN supadrive_file_spaces f ON f.id = u.file_space_id WHERE f.team_id = $1
-  `, [teamID])).rows.filter((row) => Date.parse(row.upload.expiresAt) <= now.getTime());
+    SELECT id, file_space_id, upload FROM supadrive_file_space_uploads
+    WHERE team_id = $1 AND expires_at <= $2
+  `, [teamID, now.toISOString()])).rows;
   for (const row of expired) {
-    await client.query(`DELETE FROM supadrive_file_space_uploads WHERE id = $1`, [row.id]);
+    const deletedUpload = await client.query(`DELETE FROM supadrive_file_space_uploads WHERE id = $1 RETURNING id`, [row.id]);
+    if (deletedUpload.rowCount !== 1) continue;
     const fileSpace = (await client.query<{ team_id: string; workspace_id: string }>(`
       SELECT team_id, workspace_id FROM supadrive_file_spaces WHERE id = $1
     `, [row.file_space_id])).rows[0];
@@ -950,27 +1005,31 @@ export async function requireTeamQuota(client: Queryable, teamID: string, reserv
       });
     }
     if (isWholeFileCreateUpload(row.upload)) {
-      await client.query(`
+      const deleted = (await client.query<{ size_bytes: number | string | null }>(`
         DELETE FROM supadrive_file_space_items
         WHERE id = $1 AND file_space_id = $2 AND upload_status = 'uploading' AND deleted_at IS NULL
-      `, [row.upload.item.id, row.file_space_id]);
+        RETURNING size_bytes
+      `, [row.upload.item.id, row.file_space_id])).rows;
+      const removedBytes = deleted.reduce((total, item) => total + Number(item.size_bytes ?? 0), 0);
+      await adjustFileSpaceUsedBytes(client, row.file_space_id, -removedBytes);
     }
   }
-  const liveUploads = (await client.query<{ upload: PendingFileUpload }>(`SELECT u.upload FROM supadrive_file_space_uploads u
-    JOIN supadrive_file_spaces f ON f.id = u.file_space_id WHERE f.team_id = $1`, [teamID])).rows;
-  const reservedItemIDs = liveUploads.filter((row) => row.upload.reservedBytes > 0).map((row) => row.upload.item.id);
-  const committed = Number((await client.query<{ bytes: number | string }>(
-    reservedItemIDs.length === 0
-      ? `SELECT coalesce(sum(i.size_bytes), 0) AS bytes
-         FROM supadrive_file_space_items i JOIN supadrive_file_spaces f ON f.id = i.file_space_id
-         WHERE f.team_id = $1 AND i.kind = 'file'`
-      : `SELECT coalesce(sum(i.size_bytes), 0) AS bytes
-         FROM supadrive_file_space_items i JOIN supadrive_file_spaces f ON f.id = i.file_space_id
-         WHERE f.team_id = $1 AND i.kind = 'file' AND NOT (i.id = ANY($2::text[]))`,
-    reservedItemIDs.length === 0 ? [teamID] : [teamID, reservedItemIDs],
-  )).rows[0]?.bytes ?? 0);
-  const pending = liveUploads.reduce((total, row) => total + row.upload.reservedBytes, 0);
-  if (committed + pending + reservationBytes > Number(team.quota_bytes)) throw new Error("team storage quota exceeded");
+  const team = (await client.query<{ quota_bytes: number | string }>(`
+    SELECT quota_bytes FROM supadrive_teams WHERE id = $1
+  `, [teamID])).rows[0];
+  if (!team) throw new Error("team not found");
+  const quotaBytes = Number(team.quota_bytes);
+  let used = await computeTeamUsage(client, teamID);
+  if (used + reservationBytes * 2 > quotaBytes * 0.9) {
+    const locked = (await client.query<{ quota_bytes: number | string }>(`
+      SELECT quota_bytes FROM supadrive_teams WHERE id = $1 FOR UPDATE
+    `, [teamID])).rows[0];
+    if (!locked) throw new Error("team not found");
+    used = await computeTeamUsage(client, teamID);
+    if (used + reservationBytes > Number(locked.quota_bytes)) {
+      throw new Error("team storage quota exceeded");
+    }
+  }
 }
 
 export function iso(value: Date | string): string {

@@ -5,6 +5,7 @@ import { migrations, runMigrations } from "../db/migrations.js";
 import { PostgresDatabase } from "../db/postgres.js";
 import { sessionExpiry } from "../services/session.js";
 import { PostgresAccountStore } from "./postgres-account-store.js";
+import { objectKeyHasReference } from "./postgres-account-rows.js";
 
 const storage = {
   bucket: "supadrive-test",
@@ -99,7 +100,7 @@ describe("PostgresAccountStore", () => {
         );
       }
 
-      await expect(runMigrations(database)).resolves.toEqual(["006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
+      await expect(runMigrations(database)).resolves.toEqual(["006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity", "027_scale_indexes_and_quota"]);
       const store = new PostgresAccountStore(database);
       const user = await store.createUser({ email: "upgrade@example.com" });
       const account = await store.createTeam({
@@ -163,7 +164,7 @@ describe("PostgresAccountStore", () => {
         await database.query(statement);
       }
 
-      await expect(runMigrations(database)).resolves.toEqual(["008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
+      await expect(runMigrations(database)).resolves.toEqual(["008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity", "027_scale_indexes_and_quota"]);
       await expect(runMigrations(database)).resolves.toEqual([]);
     } finally {
       await database.close();
@@ -198,7 +199,7 @@ describe("PostgresAccountStore", () => {
           ('team-1', 'user-b', 'owner', '2026-01-01T00:00:01.000Z')
       `);
 
-      await expect(runMigrations(database)).resolves.toEqual(["014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
+      await expect(runMigrations(database)).resolves.toEqual(["014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity", "027_scale_indexes_and_quota"]);
       await expect(database.query<{ role: string }>(`
         SELECT role FROM supadrive_team_memberships WHERE team_id = 'team-1' ORDER BY user_id
       `)).resolves.toMatchObject({ rows: [{ role: "owner" }, { role: "member" }] });
@@ -240,7 +241,7 @@ describe("PostgresAccountStore", () => {
           ('invite-expired', 'team-1', 'expired@example.com', 'member', 'write', 'user-1', '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')
       `);
 
-      await expect(runMigrations(database)).resolves.toEqual(["015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
+      await expect(runMigrations(database)).resolves.toEqual(["015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity", "027_scale_indexes_and_quota"]);
       await expect(database.query<{ id: string }>(`
         SELECT id FROM supadrive_team_invites ORDER BY id
       `)).resolves.toMatchObject({ rows: [{ id: "invite-new" }] });
@@ -282,7 +283,7 @@ describe("PostgresAccountStore", () => {
           ('filespace-newer', 'team-1', 'workspace-1', ' home ', 'user-1', '2026-06-12T11:01:00.000Z')
       `);
 
-      expect(await runMigrations(database)).toEqual(["002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
+      expect(await runMigrations(database)).toEqual(["002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity", "027_scale_indexes_and_quota"]);
       await expect(database.query("SELECT id FROM supadrive_file_spaces ORDER BY id")).resolves.toMatchObject({
         rows: [{ id: "filespace-oldest" }],
       });
@@ -376,7 +377,7 @@ describe("PostgresAccountStore", () => {
   it("persists the account, workspace, filespace, and session flow", async () => {
     const database = testDatabase();
     try {
-      expect(await runMigrations(database)).toEqual(["001_account_core", "002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity"]);
+      expect(await runMigrations(database)).toEqual(["001_account_core", "002_unverified_login_codes", "003_filespace_name_uniqueness", "004_filespace_items", "005_filespace_mutation_safety", "006_filespace_priority_and_layout", "007_file_provider_push_tokens", "008_workspace_membership", "009_filespace_trash", "010_folder_grants", "011_item_links", "012_filespace_purge_at", "013_object_garbage_collection", "014_single_team_owner", "015_unique_pending_team_invites", "016_tenant_relationship_constraints", "017_shared_rate_limits", "018_migrate_session_digests", "019_claimed_object_garbage", "020_metadata_foundation", "021_access_keys", "022_blobs_branches_versions", "023_encryption_and_byo_storage", "024_slabs_and_e2ee_client", "025_dek_rotation_and_locks", "026_spacefs_parity", "027_scale_indexes_and_quota"]);
       expect(await runMigrations(database)).toEqual([]);
 
       const store = new PostgresAccountStore(database);
@@ -894,6 +895,414 @@ describe("PostgresAccountStore", () => {
         await expect(store.findAuthorizedObjectIdentity({ ...scope, objectKey: "missing/key" }))
           .resolves.toBeNull();
       }
+    } finally {
+      await database.close();
+    }
+  });
+
+  it("resolves nested paths and inode link counts across case modes", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      const store = new PostgresAccountStore(database);
+      const now = new Date("2026-08-13T12:00:00.000Z");
+      const user = await store.createUser({ email: "paths@example.com" });
+      const account = await store.createTeam({
+        ownerUserID: user.id, name: "Path Team", workspaceName: "Path Workspace",
+        deviceID: "path-device", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      const sensitive = await store.createFileSpace({
+        teamID: account.team.id, workspaceID: account.workspace.id, name: "Sensitive",
+        deviceID: "path-device", token: account.sessionToken!, now, storage, caseSensitive: true,
+      });
+      const insensitive = await store.createFileSpace({
+        teamID: account.team.id, workspaceID: account.workspace.id, name: "Insensitive",
+        deviceID: "path-device", token: account.sessionToken!, now, storage, caseSensitive: false,
+      });
+      const sensitiveScope = {
+        teamID: account.team.id, workspaceID: account.workspace.id, fileSpaceID: sensitive.fileSpace.id,
+        token: account.sessionToken!, now, storage,
+      };
+      const insensitiveScope = {
+        teamID: account.team.id, workspaceID: account.workspace.id, fileSpaceID: insensitive.fileSpace.id,
+        token: account.sessionToken!, now, storage,
+      };
+      await store.bootstrapFileSpace({ ...sensitiveScope, manifest: null });
+      await store.bootstrapFileSpace({ ...insensitiveScope, manifest: null });
+
+      const docs = await store.createFileSpaceItem({
+        ...sensitiveScope, deviceID: "path-device", idempotencyKey: "docs", requestFingerprint: "docs",
+        baseRevision: 0, kind: "folder", parentItemID: null, name: "Docs",
+        modifiedAt: now.toISOString(), objectPrefix: sensitive.appConfig.objectPrefix!,
+      });
+      const file = await store.createFileSpaceItem({
+        ...sensitiveScope, deviceID: "path-device", idempotencyKey: "file", requestFingerprint: "file",
+        baseRevision: 1, kind: "file", parentItemID: docs.item.id, name: "Report.txt",
+        sizeBytes: 12, reuseObjectKey: `${sensitive.appConfig.objectPrefix}/report`,
+        modifiedAt: now.toISOString(), objectPrefix: sensitive.appConfig.objectPrefix!,
+      });
+      const linked = await store.linkFileSpaceItem({
+        ...sensitiveScope, itemID: file.item.id, parentItemID: docs.item.id, name: "Alias.txt",
+        idempotencyKey: "link", requestFingerprint: "link", modifiedAt: now.toISOString(),
+      });
+      expect(linked.item.inodeID).toBeTruthy();
+
+      const resolved = await store.resolveFileSpacePaths({
+        ...sensitiveScope,
+        paths: [
+          ["Docs", "Report.txt"],
+          ["docs", "report.txt"],
+          ["Docs", "Missing.txt"],
+          ["Docs", "Report.txt", "child"],
+          ["Docs", "Alias.txt"],
+          [],
+        ],
+        includeLinkCounts: true,
+      });
+      expect(resolved.revision).toBe(linked.revision);
+      expect(resolved.items.map((item) => item?.id ?? null)).toEqual([
+        file.item.id,
+        null,
+        null,
+        null,
+        linked.item.id,
+        null,
+      ]);
+      expect(resolved.linkCounts).toEqual({ [linked.item.inodeID!]: 2 });
+      await expect(store.fileSpaceInodeLinkCounts({
+        ...sensitiveScope,
+        inodeIDs: [linked.item.inodeID!, linked.item.inodeID!, "missing-inode"],
+      })).resolves.toEqual({ [linked.item.inodeID!]: 2 });
+
+      const ciDir = await store.createFileSpaceItem({
+        ...insensitiveScope, deviceID: "path-device", idempotencyKey: "ci-dir", requestFingerprint: "ci-dir",
+        baseRevision: 0, kind: "folder", parentItemID: null, name: "Media",
+        modifiedAt: now.toISOString(), objectPrefix: insensitive.appConfig.objectPrefix!,
+      });
+      const ciResolved = await store.resolveFileSpacePaths({
+        ...insensitiveScope,
+        paths: [["MEDIA"], ["media"]],
+      });
+      expect(ciResolved.items.map((item) => item?.id ?? null)).toEqual([ciDir.item.id, ciDir.item.id]);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it("maintains incremental used_bytes across mutations, trash, branch deletion, and quota boundaries", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      const store = new PostgresAccountStore(database);
+      const now = new Date("2026-08-13T12:00:00.000Z");
+      const user = await store.createUser({ email: "quota@example.com" });
+      const account = await store.createTeam({
+        ownerUserID: user.id, name: "Quota Team", workspaceName: "Quota Workspace",
+        deviceID: "quota-device", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      await database.query("UPDATE supadrive_teams SET quota_bytes = 100 WHERE id = $1", [account.team.id]);
+      const created = await store.createFileSpace({
+        teamID: account.team.id, workspaceID: account.workspace.id, name: "Quota Space",
+        deviceID: "quota-device", token: account.sessionToken!, now, storage,
+      });
+      const scope = {
+        teamID: account.team.id, workspaceID: account.workspace.id, fileSpaceID: created.fileSpace.id,
+        token: account.sessionToken!, now, storage,
+      };
+      await store.bootstrapFileSpace({ ...scope, manifest: null });
+      const readUsedBytes = async () => Number((await database.query<{ used_bytes: number | string }>(
+        "SELECT used_bytes FROM supadrive_file_spaces WHERE id = $1",
+        [created.fileSpace.id],
+      )).rows[0]!.used_bytes);
+
+      const first = await store.createFileSpaceItem({
+        ...scope, deviceID: "quota-device", idempotencyKey: "f1", requestFingerprint: "f1",
+        baseRevision: 0, kind: "file", parentItemID: null, name: "one.bin", sizeBytes: 60,
+        reuseObjectKey: `${created.appConfig.objectPrefix}/one`, modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      });
+      expect(await readUsedBytes()).toBe(60);
+
+      await expect(store.createFileSpaceItem({
+        ...scope, deviceID: "quota-device", idempotencyKey: "over", requestFingerprint: "over",
+        baseRevision: 1, kind: "file", parentItemID: null, name: "over.bin", sizeBytes: 41,
+        reuseObjectKey: `${created.appConfig.objectPrefix}/over`, modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      })).rejects.toThrow("team storage quota exceeded");
+      expect(await readUsedBytes()).toBe(60);
+
+      const grown = await store.prepareFileReplacement({
+        ...scope, deviceID: "quota-device", idempotencyKey: "grow", requestFingerprint: "grow",
+        baseRevision: 1, baseVersion: 1, itemID: first.item.id, sizeBytes: 100,
+        reuseObjectKey: `${created.appConfig.objectPrefix}/one-v2`, modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      });
+      expect(grown.status).toBe("committed");
+      expect(await readUsedBytes()).toBe(100);
+
+      const shrunk = await store.prepareFileReplacement({
+        ...scope, deviceID: "quota-device", idempotencyKey: "shrink", requestFingerprint: "shrink",
+        baseRevision: 2, baseVersion: 2, itemID: first.item.id, sizeBytes: 40,
+        reuseObjectKey: `${created.appConfig.objectPrefix}/one-v3`, modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      });
+      expect(shrunk.status).toBe("committed");
+      expect(await readUsedBytes()).toBe(40);
+
+      await store.createBranch({ ...scope, name: "feature" });
+      await store.createFileSpaceItem({
+        ...scope, branchID: "feature", deviceID: "quota-device", idempotencyKey: "br-f", requestFingerprint: "br-f",
+        baseRevision: 3, kind: "file", parentItemID: null, name: "branch.bin", sizeBytes: 30,
+        reuseObjectKey: `${created.appConfig.objectPrefix}/br`, modifiedAt: now.toISOString(),
+        objectPrefix: created.appConfig.objectPrefix!,
+      });
+      expect(await readUsedBytes()).toBe(70);
+      await store.deleteBranch({ ...scope, branchID: "feature" });
+      expect(await readUsedBytes()).toBe(40);
+
+      await store.deleteFileSpaceItem({
+        ...scope, itemID: first.item.id, idempotencyKey: "del", requestFingerprint: "del",
+        baseRevision: 4, baseVersion: 3,
+      });
+      expect(await readUsedBytes()).toBe(40);
+      await store.emptyFileSpaceTrash(scope);
+      expect(await readUsedBytes()).toBe(0);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it("throttles access key last_used_at updates to once per 60 seconds", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      const store = new PostgresAccountStore(database);
+      const t0 = new Date("2026-08-13T12:00:00.000Z");
+      const user = await store.createUser({ email: "key-throttle@example.com" });
+      const account = await store.createTeam({
+        ownerUserID: user.id, name: "Key Team", workspaceName: "Key Workspace",
+        deviceID: "key-device", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      const created = await store.createFileSpace({
+        teamID: account.team.id, workspaceID: account.workspace.id, name: "Key Space",
+        deviceID: "key-device", token: account.sessionToken!, now: t0, storage,
+      });
+      const accessKey = await store.createAccessKey({
+        teamID: account.team.id, workspaceID: account.workspace.id, fileSpaceID: created.fileSpace.id,
+        name: "cli", access: "write", expiresAt: null, token: account.sessionToken!, now: t0,
+      });
+      const readLastUsed = async () => {
+        const row = (await database.query<{ last_used_at: Date | string | null }>(
+          "SELECT last_used_at FROM supadrive_access_keys WHERE id = $1",
+          [accessKey.id],
+        )).rows[0]!;
+        return row.last_used_at ? new Date(row.last_used_at).toISOString() : null;
+      };
+
+      expect(await readLastUsed()).toBeNull();
+      const scope = {
+        teamID: account.team.id, workspaceID: account.workspace.id, fileSpaceID: created.fileSpace.id,
+        token: accessKey.secret, storage,
+      };
+      await store.storageGrantContext({ ...scope, now: t0 });
+      expect(await readLastUsed()).toBe(t0.toISOString());
+
+      const t30 = new Date(t0.getTime() + 30_000);
+      await store.storageGrantContext({ ...scope, now: t30 });
+      expect(await readLastUsed()).toBe(t0.toISOString());
+
+      const t60 = new Date(t0.getTime() + 60_000);
+      await store.storageGrantContext({ ...scope, now: t60 });
+      expect(await readLastUsed()).toBe(t60.toISOString());
+    } finally {
+      await database.close();
+    }
+  });
+
+  it("retries replica reads on primary when replica lags behind a recent write", async () => {
+    const primary = testDatabase();
+    const replica = testDatabase();
+    try {
+      await runMigrations(primary);
+      await runMigrations(replica);
+      const readQuerySpy = { replicaCalls: 0, primaryFallbackCalls: 0 };
+      const routedDatabase = new PostgresDatabase(
+        {
+          query: async (text, params) => {
+            if (text.includes("supadrive_file_space_revisions")) {
+              readQuerySpy.primaryFallbackCalls += 1;
+            }
+            return await primary.query(text, params);
+          },
+          connect: async () => {
+            throw new Error("unused");
+          },
+          end: async () => {},
+        },
+        [
+          {
+            query: async (text, params) => {
+              if (text.includes("supadrive_file_space_revisions")) {
+                readQuerySpy.replicaCalls += 1;
+                return { rows: [{ revision: 0, bootstrapped: true, published_revision: 0 }], rowCount: 1, command: "SELECT", oid: 0, fields: [] };
+              }
+              return await replica.query(text, params);
+            },
+            connect: async () => {
+              throw new Error("unused");
+            },
+            end: async () => {},
+          },
+        ],
+      );
+      const backingStore = new PostgresAccountStore(primary);
+      const now = new Date("2026-08-13T12:00:00.000Z");
+      const user = await backingStore.createUser({ email: "replica@example.com" });
+      const account = await backingStore.createTeam({
+        ownerUserID: user.id, name: "Replica Team", workspaceName: "Replica Workspace",
+        deviceID: "replica-device", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      const created = await backingStore.createFileSpace({
+        teamID: account.team.id, workspaceID: account.workspace.id, name: "Replica Space",
+        deviceID: "replica-device", token: account.sessionToken!, now, storage,
+      });
+      const scope = {
+        teamID: account.team.id, workspaceID: account.workspace.id, fileSpaceID: created.fileSpace.id,
+        token: account.sessionToken!, now, storage,
+      };
+      await backingStore.bootstrapFileSpace({ ...scope, manifest: null });
+      const folder = await backingStore.createFileSpaceItem({
+        ...scope, deviceID: "replica-device", idempotencyKey: "rf1", requestFingerprint: "rf1",
+        baseRevision: 0, kind: "folder", parentItemID: null, name: "Fresh",
+        modifiedAt: now.toISOString(), objectPrefix: created.appConfig.objectPrefix!,
+      });
+      expect(folder.revision).toBe(1);
+
+      const fencedStore = new PostgresAccountStore(routedDatabase);
+      const context = await backingStore.storageGrantContext({ ...scope, minAccess: "read" });
+      readQuerySpy.replicaCalls = 0;
+      readQuerySpy.primaryFallbackCalls = 0;
+      const changes = await fencedStore.fileSpaceChanges({ ...scope, after: 1, limit: 10, resolvedContext: context });
+      expect(changes.revision).toBe(1);
+      expect(readQuerySpy.replicaCalls).toBe(1);
+      expect(readQuerySpy.primaryFallbackCalls).toBe(1);
+
+      const fencedWithLocalWrite = new PostgresAccountStore(new PostgresDatabase(
+        {
+          query: async (text, params) => {
+            if (text.includes("supadrive_file_space_revisions")) {
+              readQuerySpy.primaryFallbackCalls += 1;
+            }
+            return await primary.query(text, params);
+          },
+          connect: async () => ({
+            query: primary.query.bind(primary),
+            release: () => {},
+          }) as never,
+          end: async () => {},
+        },
+        [
+          {
+            query: async (text, params) => {
+              if (text.includes("supadrive_file_space_revisions")) {
+                readQuerySpy.replicaCalls += 1;
+                return { rows: [{ revision: 0, bootstrapped: true, published_revision: 0 }], rowCount: 1, command: "SELECT", oid: 0, fields: [] };
+              }
+              return await replica.query(text, params);
+            },
+            connect: async () => {
+              throw new Error("unused");
+            },
+            end: async () => {},
+          },
+        ],
+      ));
+      const second = await fencedWithLocalWrite.createFileSpaceItem({
+        ...scope, deviceID: "replica-device", idempotencyKey: "rf2", requestFingerprint: "rf2",
+        baseRevision: 1, kind: "folder", parentItemID: null, name: "Second",
+        modifiedAt: now.toISOString(), objectPrefix: created.appConfig.objectPrefix!,
+        resolvedContext: context,
+      });
+      expect(second.revision).toBe(2);
+      readQuerySpy.replicaCalls = 0;
+      readQuerySpy.primaryFallbackCalls = 0;
+      const state = await fencedWithLocalWrite.fileSpaceBootstrapState({ ...scope, resolvedContext: context });
+      expect(state.revision).toBe(2);
+      expect(readQuerySpy.replicaCalls).toBe(1);
+      expect(readQuerySpy.primaryFallbackCalls).toBe(1);
+    } finally {
+      await primary.close();
+      await replica.close();
+    }
+  });
+
+  it("rejects unauthorized access keys targeting another tenant's expired filespace with forbidden", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      const store = new PostgresAccountStore(database);
+      const now = new Date("2026-08-13T12:00:00.000Z");
+      const userA = await store.createUser({ email: "a@example.com" });
+      const teamA = await store.createTeam({
+        ownerUserID: userA.id, name: "Team A", workspaceName: "WS A",
+        deviceID: "dev-a", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      const spaceA = await store.createFileSpace({
+        teamID: teamA.team.id, workspaceID: teamA.workspace.id, name: "Space A",
+        deviceID: "dev-a", token: teamA.sessionToken!, now, storage,
+      });
+      const keyA = await store.createAccessKey({
+        teamID: teamA.team.id, workspaceID: teamA.workspace.id, fileSpaceID: spaceA.fileSpace.id,
+        name: "key-a", access: "write", expiresAt: null, token: teamA.sessionToken!, now,
+      });
+      const userB = await store.createUser({ email: "b@example.com" });
+      const teamB = await store.createTeam({
+        ownerUserID: userB.id, name: "Team B", workspaceName: "WS B",
+        deviceID: "dev-b", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      const spaceB = await store.createFileSpace({
+        teamID: teamB.team.id, workspaceID: teamB.workspace.id, name: "Space B",
+        deviceID: "dev-b", token: teamB.sessionToken!, now, storage,
+      });
+      await database.query("UPDATE supadrive_file_spaces SET purge_at = $2 WHERE id = $1", [
+        spaceB.fileSpace.id, new Date(now.getTime() - 1000).toISOString(),
+      ]);
+
+      await expect(store.storageGrantContext({
+        teamID: teamB.team.id, workspaceID: teamB.workspace.id, fileSpaceID: spaceB.fileSpace.id,
+        token: keyA.secret, now, storage,
+      })).rejects.toThrow("forbidden");
+
+      const stillPresent = await database.query("SELECT id FROM supadrive_file_spaces WHERE id = $1", [spaceB.fileSpace.id]);
+      expect(stillPresent.rowCount).toBe(1);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it("retains chunk object keys referenced only by file versions", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      const store = new PostgresAccountStore(database);
+      const now = new Date("2026-08-13T12:00:00.000Z");
+      const user = await store.createUser({ email: "chunks@example.com" });
+      const account = await store.createTeam({
+        ownerUserID: user.id, name: "Chunk Team", workspaceName: "Chunk WS",
+        deviceID: "chunk-dev", sessionExpiresAt: "2027-01-01T00:00:00.000Z", storage,
+      });
+      const created = await store.createFileSpace({
+        teamID: account.team.id, workspaceID: account.workspace.id, name: "Chunk Space",
+        deviceID: "chunk-dev", token: account.sessionToken!, now, storage,
+      });
+      const chunkKey = `${created.appConfig.objectPrefix}/obj.chunk-000000`;
+      await database.query(`
+        INSERT INTO supadrive_file_versions (id, file_space_id, branch_id, item_id, version, revision, name, kind, chunks, created_at)
+        VALUES ('ver-1', $1, 'main', 'item-1', 1, 1, 'big.bin', 'file', $2::jsonb, $3)
+      `, [created.fileSpace.id, JSON.stringify([{ index: 0, offset: 0, length: 4, key: chunkKey }]), now.toISOString()]);
+
+      await expect(objectKeyHasReference(database, created.fileSpace.id, chunkKey)).resolves.toBe(true);
+      await expect(objectKeyHasReference(database, created.fileSpace.id, `${created.appConfig.objectPrefix}/obj.chunk-000001`)).resolves.toBe(false);
     } finally {
       await database.close();
     }

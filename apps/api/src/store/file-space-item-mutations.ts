@@ -53,6 +53,7 @@ export type FileSpaceItemMutationHost = {
   insertTombstone(branchID: string, itemID: string, deletedAt: string, revision: number): Promise<void>;
   deleteTombstone(branchID: string, itemID: string): Promise<void>;
   effectiveItems(branchID: string): Promise<FileSpaceItem[]>;
+  inodeSiblings(branchID: string, inodeID: string): Promise<FileSpaceItem[]>;
 };
 
 async function requireEffectiveItem(
@@ -115,7 +116,7 @@ async function propagateInodeContent(
   let revision = itemRevision;
   if (!item.inodeID || item.kind !== "file") return revision;
   const branchID = item.branchID ?? DEFAULT_BRANCH_ID;
-  for (const sibling of await host.effectiveItems(branchID)) {
+  for (const sibling of await host.inodeSiblings(branchID, item.inodeID)) {
     if (
       sibling.id === item.id
       || sibling.inodeID !== item.inodeID

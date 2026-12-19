@@ -35,7 +35,6 @@ import {
 import { planLimits } from "./workspace-plan.js";
 import { accessSatisfies, inviteStatus } from "./workspace-membership.js";
 import {
-  accessKeyColumns,
   fileSpaceColumns,
   fileSpaceFromRow,
   iso,
@@ -55,8 +54,231 @@ import {
 } from "./postgres-account-rows.js";
 import { DEFAULT_BRANCH_ID } from "./file-space-store.js";
 
+const RECENT_REVISION_TTL_MS = 2_000;
+const RECENT_REVISION_MAX_ENTRIES = 10_000;
+const ACCESS_KEY_TOUCH_INTERVAL_MS = 60_000;
+
+type JoinedAccessKeyRow = AccessKeyRow & {
+  team_name: string;
+  team_plan: string;
+  team_quota_bytes: number | string;
+  team_created_at: Date | string;
+  workspace_team_id: string;
+  workspace_name: string;
+  workspace_created_at: Date | string;
+  user_email: string | null;
+  user_name: string | null;
+  user_created_at: Date | string | null;
+  storage_bucket: string | null;
+  storage_region: string | null;
+  storage_endpoint_url: string | null;
+  storage_prefix: string | null;
+  storage_access_key_id_enc: string | null;
+  storage_secret_access_key_enc: string | null;
+  storage_iam_role_arn: string | null;
+  storage_kms_key_arn: string | null;
+  storage_is_custom: boolean | null;
+  storage_updated_at: Date | string | null;
+  fs_id: string | null;
+  fs_team_id: string | null;
+  fs_workspace_id: string | null;
+  fs_name: string | null;
+  fs_case_sensitive: boolean | null;
+  fs_encryption_mode: FileSpaceRow["encryption_mode"] | null;
+  fs_kms_key_arn: string | null;
+  fs_dek_version: number | string | null;
+  fs_storage_class: FileSpaceRow["storage_class"] | null;
+  fs_region: string | null;
+  fs_created_by: string | null;
+  fs_created_at: Date | string | null;
+  fs_purge_at: Date | string | null;
+};
+
+const joinedAccessKeySelect = `
+  SELECT
+    k.id, k.team_id, k.workspace_id, k.file_space_id, k.branch_id, k.name, k.key_prefix,
+    k.access, k.is_admin, k.parent_key_id, k.owner_type, k.created_by, k.created_at, k.expires_at, k.revoked_at, k.last_used_at,
+    t.name AS team_name, t.plan AS team_plan, t.quota_bytes AS team_quota_bytes, t.created_at AS team_created_at,
+    w.team_id AS workspace_team_id, w.name AS workspace_name, w.created_at AS workspace_created_at,
+    u.email AS user_email, u.name AS user_name, u.created_at AS user_created_at,
+    s.bucket AS storage_bucket, s.region AS storage_region, s.endpoint_url AS storage_endpoint_url, s.prefix AS storage_prefix,
+    s.access_key_id_enc AS storage_access_key_id_enc, s.secret_access_key_enc AS storage_secret_access_key_enc,
+    s.iam_role_arn AS storage_iam_role_arn, s.kms_key_arn AS storage_kms_key_arn,
+    s.is_custom AS storage_is_custom, s.updated_at AS storage_updated_at,
+    f.id AS fs_id, f.team_id AS fs_team_id, f.workspace_id AS fs_workspace_id, f.name AS fs_name,
+    f.case_sensitive AS fs_case_sensitive, f.encryption_mode AS fs_encryption_mode, f.kms_key_arn AS fs_kms_key_arn,
+    f.dek_version AS fs_dek_version, f.storage_class AS fs_storage_class, f.region AS fs_region,
+    f.created_by AS fs_created_by, f.created_at AS fs_created_at, f.purge_at AS fs_purge_at
+  FROM supadrive_access_keys k
+  JOIN supadrive_teams t ON t.id = k.team_id
+  JOIN supadrive_workspaces w ON w.id = k.workspace_id
+  LEFT JOIN supadrive_users u ON u.id = k.created_by
+  LEFT JOIN supadrive_storage_locations s ON s.team_id = t.id
+`;
+
+function joinedFileSpace(row: JoinedAccessKeyRow): FileSpace | null {
+  if (!row.fs_id || !row.fs_team_id || !row.fs_workspace_id || !row.fs_name || !row.fs_created_by || !row.fs_created_at) {
+    return null;
+  }
+  return fileSpaceFromRow({
+    id: row.fs_id,
+    team_id: row.fs_team_id,
+    workspace_id: row.fs_workspace_id,
+    name: row.fs_name,
+    case_sensitive: Boolean(row.fs_case_sensitive),
+    encryption_mode: row.fs_encryption_mode ?? "none",
+    kms_key_arn: row.fs_kms_key_arn,
+    dek_version: row.fs_dek_version ?? 1,
+    storage_class: row.fs_storage_class,
+    region: row.fs_region,
+    created_by: row.fs_created_by,
+    created_at: row.fs_created_at,
+    purge_at: row.fs_purge_at,
+  });
+}
+
+function storageRecordFromRow(
+  teamID: string,
+  row: StorageLocationRow | null | undefined,
+  fallback: StorageDefaults,
+): TeamStorageConfigRecord {
+  if (!row || !row.bucket || !row.region) {
+    return {
+      teamID,
+      bucket: fallback.bucket,
+      region: fallback.region,
+      ...(fallback.endpointURL ? { endpointURL: fallback.endpointURL } : {}),
+      prefix: fallback.prefix,
+      isCustom: false,
+    };
+  }
+  const auth: TeamStorageAuth = {
+    isCustom: Boolean(row.is_custom),
+    ...(row.access_key_id_enc ? { accessKeyIDEnc: row.access_key_id_enc } : {}),
+    ...(row.secret_access_key_enc ? { secretAccessKeyEnc: row.secret_access_key_enc } : {}),
+    ...(row.iam_role_arn ? { iamRoleArn: row.iam_role_arn } : {}),
+    ...(row.kms_key_arn ? { kmsKeyArn: row.kms_key_arn } : {}),
+  };
+  return {
+    teamID,
+    bucket: row.bucket,
+    region: row.region,
+    ...(row.endpoint_url ? { endpointURL: row.endpoint_url } : {}),
+    prefix: row.prefix,
+    ...auth,
+    ...(row.updated_at ? { updatedAt: iso(row.updated_at) } : {}),
+  };
+}
+
+function hydrateJoinedAccessKey(row: JoinedAccessKeyRow, fallback: StorageDefaults) {
+  const team = teamFromRow({
+    id: row.team_id,
+    name: row.team_name,
+    plan: row.team_plan,
+    quota_bytes: row.team_quota_bytes,
+    created_at: row.team_created_at,
+  });
+  const workspace = workspaceFromRow({
+    id: row.workspace_id,
+    team_id: row.workspace_team_id,
+    name: row.workspace_name,
+    created_at: row.workspace_created_at,
+  });
+  const fileSpace = joinedFileSpace(row);
+  const user: User = row.user_email !== null && row.user_created_at !== null
+    ? userFromRow({ id: row.created_by, email: row.user_email, name: row.user_name, created_at: row.user_created_at })
+    : { id: row.created_by, email: "key@local.supadrive", createdAt: iso(row.created_at) };
+  const storageRecord = storageRecordFromRow(
+    row.team_id,
+    row.storage_bucket && row.storage_region
+      ? {
+        bucket: row.storage_bucket,
+        region: row.storage_region,
+        endpoint_url: row.storage_endpoint_url,
+        prefix: row.storage_prefix ?? "",
+        access_key_id_enc: row.storage_access_key_id_enc,
+        secret_access_key_enc: row.storage_secret_access_key_enc,
+        iam_role_arn: row.storage_iam_role_arn,
+        kms_key_arn: row.storage_kms_key_arn,
+        is_custom: Boolean(row.storage_is_custom),
+        updated_at: row.storage_updated_at,
+      }
+      : null,
+    fallback,
+  );
+  return { team, workspace, fileSpace, user, storageRecord };
+}
+
 export class PostgresAccountStoreCore {
+  private readonly recentRevisions = new Map<string, { revision: number; recordedAtMs: number }>();
+
   constructor(protected readonly database: Database) {}
+
+  protected recordLocalRevision(fileSpaceID: string, revision: number): void {
+    const nowMs = Date.now();
+    const existing = this.recentRevisions.get(fileSpaceID);
+    if (existing && nowMs - existing.recordedAtMs < RECENT_REVISION_TTL_MS && existing.revision > revision) {
+      return;
+    }
+    if (!existing && this.recentRevisions.size >= RECENT_REVISION_MAX_ENTRIES) {
+      for (const [key, entry] of this.recentRevisions) {
+        if (nowMs - entry.recordedAtMs >= RECENT_REVISION_TTL_MS) {
+          this.recentRevisions.delete(key);
+        }
+      }
+      if (this.recentRevisions.size >= RECENT_REVISION_MAX_ENTRIES) {
+        const oldest = this.recentRevisions.keys().next().value;
+        if (oldest !== undefined) this.recentRevisions.delete(oldest);
+      }
+    }
+    this.recentRevisions.set(fileSpaceID, { revision, recordedAtMs: nowMs });
+  }
+
+  protected recentRevisionFor(fileSpaceID: string): number {
+    const entry = this.recentRevisions.get(fileSpaceID);
+    if (!entry) return 0;
+    if (Date.now() - entry.recordedAtMs >= RECENT_REVISION_TTL_MS) {
+      this.recentRevisions.delete(fileSpaceID);
+      return 0;
+    }
+    return entry.revision;
+  }
+
+  protected async readWithRevisionFence<T extends { revision: number }>(
+    fileSpaceID: string,
+    run: (db: { query: Database["query"]; transaction: Database["transaction"] }) => Promise<T>,
+    minRevision = 0,
+  ): Promise<T> {
+    if (!this.database.hasReadReplicas()) {
+      return await run({
+        query: this.database.query.bind(this.database),
+        transaction: this.database.readTransaction.bind(this.database),
+      });
+    }
+    const result = await run({
+      query: this.database.readQuery.bind(this.database),
+      transaction: this.database.readTransaction.bind(this.database),
+    });
+    const requiredRevision = Math.max(minRevision, this.recentRevisionFor(fileSpaceID));
+    if (result.revision < requiredRevision) {
+      return await run({
+        query: this.database.query.bind(this.database),
+        transaction: this.database.transaction.bind(this.database),
+      });
+    }
+    return result;
+  }
+
+  private async touchAccessKeyIfStale(row: { id: string; last_used_at: Date | string | null }, now: Date): Promise<void> {
+    if (row.last_used_at !== null && now.getTime() - Date.parse(iso(row.last_used_at)) < ACCESS_KEY_TOUCH_INTERVAL_MS) {
+      return;
+    }
+    const staleBefore = new Date(now.getTime() - ACCESS_KEY_TOUCH_INTERVAL_MS).toISOString();
+    await this.database.query(`
+      UPDATE supadrive_access_keys SET last_used_at = $2
+      WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $3)
+    `, [row.id, now.toISOString(), staleBefore]);
+  }
 
   async resolveAccessKey(input: {
     token: string;
@@ -64,35 +286,29 @@ export class PostgresAccountStoreCore {
     storage: StorageDefaults;
   }): Promise<ResolvedAccessKey> {
     const keyHash = hashAccessKeySecret(input.token);
-    const row = (await this.database.query<AccessKeyRow>(`
-      SELECT ${accessKeyColumns}
-      FROM supadrive_access_keys
-      WHERE key_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+    const row = (await this.database.query<JoinedAccessKeyRow>(`
+      ${joinedAccessKeySelect}
+      LEFT JOIN supadrive_file_spaces f ON f.id = k.file_space_id
+      WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > $2)
     `, [keyHash, input.now.toISOString()])).rows[0];
     if (!row) {
       throw new Error("session expired");
     }
-    const team = await this.teamByID(row.team_id);
-    const workspace = await this.workspaceByID(row.workspace_id);
-    const fileSpace = row.file_space_id === null ? null : await this.fileSpaceByID(row.file_space_id);
-    if (!team || !workspace || workspace.teamID !== team.id || (row.file_space_id !== null && (!fileSpace || fileSpace.workspaceID !== workspace.id))) {
+    const { team, workspace, fileSpace, user, storageRecord } = hydrateJoinedAccessKey(row, input.storage);
+    if (workspace.teamID !== team.id || (row.file_space_id !== null && (!fileSpace || fileSpace.workspaceID !== workspace.id))) {
       throw new Error("session expired");
     }
     if (fileSpace?.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
       throw new Error("filespace not found");
     }
-    await this.database.query(`
-      UPDATE supadrive_access_keys SET last_used_at = $2 WHERE id = $1
-    `, [row.id, input.now.toISOString()]);
-    const user = await this.userByIDWith(this.database, row.created_by);
-    const storage = await this.storageForTeam(team.id, input.storage);
+    await this.touchAccessKeyIfStale(row, input.now);
     const appConfig = buildAppConfig({
-      user: user ?? { id: row.created_by, email: "key@local.supadrive", createdAt: iso(row.created_at) },
+      user,
       team,
       workspace,
       ...(fileSpace ? { fileSpace } : {}),
       deviceID: `key:${row.id}`,
-      storage,
+      storage: storageRecord,
     });
     return {
       id: row.id,
@@ -128,29 +344,50 @@ export class PostgresAccountStoreCore {
     storage: StorageDefaults;
     minAccess?: "read" | "write";
     branchID?: string;
+    resolvedContext?: StorageGrantContext;
   }): Promise<StorageGrantContext> {
-    await this.purgeExpiredFileSpaces(input.now, input.storage);
+    const minAccess = input.minAccess ?? "write";
+    if (
+      input.resolvedContext
+      && input.resolvedContext.team.id === input.teamID
+      && input.resolvedContext.workspace.id === input.workspaceID
+      && input.resolvedContext.fileSpace.id === input.fileSpaceID
+      && (input.branchID === undefined || !input.resolvedContext.accessKeyBranchID || input.resolvedContext.accessKeyBranchID === input.branchID)
+      && accessSatisfies(input.resolvedContext.verifiedMinAccess ?? "read", minAccess)
+    ) {
+      return input.resolvedContext;
+    }
     if (isAccessKeyToken(input.token)) {
-      const key = await this.resolveAccessKey(input);
-      if (!accessKeyCoversFileSpace(key, input)) {
+      const keyHash = hashAccessKeySecret(input.token);
+      const row = (await this.database.query<JoinedAccessKeyRow>(`
+        ${joinedAccessKeySelect}
+        LEFT JOIN supadrive_file_spaces f ON f.id = $3
+        WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > $2)
+      `, [keyHash, input.now.toISOString(), input.fileSpaceID])).rows[0];
+      if (!row) {
+        throw new Error("session expired");
+      }
+      const { team, workspace, fileSpace, user: resolvedUser, storageRecord } = hydrateJoinedAccessKey(row, input.storage);
+      if (workspace.teamID !== team.id) {
+        throw new Error("session expired");
+      }
+      if (!accessKeyCoversFileSpace({ teamID: row.team_id, workspaceID: row.workspace_id, fileSpaceID: row.file_space_id }, input)) {
         throw new Error("forbidden");
       }
-      if (input.branchID !== undefined && key.branchID !== null && input.branchID !== key.branchID) {
+      if (input.branchID !== undefined && row.branch_id !== null && input.branchID !== row.branch_id) {
         throw new Error("forbidden");
       }
-      const minAccess = input.minAccess ?? "write";
-      if (!accessSatisfies(key.access, minAccess)) {
+      if (!accessSatisfies(row.access, minAccess)) {
         throw new Error("forbidden");
       }
-      const user = await this.userByIDWith(this.database, key.createdBy);
-      const team = await this.teamByID(key.teamID);
-      const workspace = await this.workspaceByID(key.workspaceID);
-      const fileSpace = await this.fileSpaceByID(input.fileSpaceID);
-      if (!team || !workspace || !fileSpace || fileSpace.workspaceID !== workspace.id || (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime())) {
+      if (!fileSpace || fileSpace.workspaceID !== workspace.id) {
         throw new Error("filespace not found");
       }
-      const resolvedUser = user ?? { id: key.createdBy, email: "key@local.supadrive", createdAt: new Date().toISOString() };
-      const storageRecord = await this.storageRecordForTeam(team.id, input.storage);
+      if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+        await this.purgeExpiredFileSpaces(input.now, input.storage);
+        throw new Error("filespace not found");
+      }
+      await this.touchAccessKeyIfStale(row, input.now);
       return {
         user: resolvedUser,
         team,
@@ -161,15 +398,16 @@ export class PostgresAccountStoreCore {
           team,
           workspace,
           fileSpace,
-          deviceID: `key:${key.id}`,
+          deviceID: `key:${row.id}`,
           storage: storageRecord,
         }),
         storageAuth: storageRecord,
         fullSpaceAccess: true,
         principalKind: "access_key",
-        accessKeyID: key.id,
-        accessKeyAccess: key.access,
-        ...(key.branchID ? { accessKeyBranchID: key.branchID } : {}),
+        accessKeyID: row.id,
+        accessKeyAccess: row.access,
+        ...(row.branch_id ? { accessKeyBranchID: row.branch_id } : {}),
+        verifiedMinAccess: row.access,
       };
     }
     const session = await this.requireSession({ token: input.token, now: input.now });
@@ -183,7 +421,10 @@ export class PostgresAccountStoreCore {
     if (!user || !team || !workspace || !fileSpace || workspace.teamID !== team.id || fileSpace.workspaceID !== workspace.id) {
       throw new Error("filespace not found");
     }
-    const minAccess = input.minAccess ?? "write";
+    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+      await this.purgeExpiredFileSpaces(input.now, input.storage);
+      throw new Error("filespace not found");
+    }
     if (!await this.canAccessFileSpace(session.userID, fileSpace.id, minAccess)) {
       throw new Error(minAccess === "write" ? "forbidden" : "filespace not found");
     }
@@ -201,6 +442,7 @@ export class PostgresAccountStoreCore {
       storageAuth: storageRecord,
       fullSpaceAccess: role === "owner" || accessSatisfies(spaceGrant?.access ?? "none", "read"),
       principalKind: "session",
+      verifiedMinAccess: role === "owner" || accessSatisfies(spaceGrant?.access ?? "none", "write") ? "write" : minAccess,
     };
   }
 
@@ -629,32 +871,6 @@ export class PostgresAccountStoreCore {
       FROM supadrive_storage_locations
       WHERE team_id = $1
     `, [teamID]);
-    const row = result.rows[0];
-    if (!row || !row.bucket || !row.region) {
-      return {
-        teamID,
-        bucket: fallback.bucket,
-        region: fallback.region,
-        ...(fallback.endpointURL ? { endpointURL: fallback.endpointURL } : {}),
-        prefix: fallback.prefix,
-        isCustom: false,
-      };
-    }
-    const auth: TeamStorageAuth = {
-      isCustom: Boolean(row.is_custom),
-      ...(row.access_key_id_enc ? { accessKeyIDEnc: row.access_key_id_enc } : {}),
-      ...(row.secret_access_key_enc ? { secretAccessKeyEnc: row.secret_access_key_enc } : {}),
-      ...(row.iam_role_arn ? { iamRoleArn: row.iam_role_arn } : {}),
-      ...(row.kms_key_arn ? { kmsKeyArn: row.kms_key_arn } : {}),
-    };
-    return {
-      teamID,
-      bucket: row.bucket,
-      region: row.region,
-      ...(row.endpoint_url ? { endpointURL: row.endpoint_url } : {}),
-      prefix: row.prefix,
-      ...auth,
-      ...(row.updated_at ? { updatedAt: iso(row.updated_at) } : {}),
-    };
+    return storageRecordFromRow(teamID, result.rows[0], fallback);
   }
 }

@@ -2,7 +2,7 @@ import type { BranchConflict, BranchSummary, FileVersionEntry, LandBranchPreview
 import { maxProgressiveChunkCount, type FileSpaceChange, type FileSpaceItem, type FileSpaceItemChunk, type LegacyControlManifest } from "../contracts/files.js";
 import type { z } from "zod";
 import type { priorityRequestSchema } from "../contracts/files.js";
-import type { StorageDefaults } from "./account-store.js";
+import type { StorageDefaults, StorageGrantContext } from "./account-store.js";
 import type { ObjectIdentity } from "../storage/file-space-object-store.js";
 
 export type FileSpaceScopeInput = {
@@ -14,6 +14,7 @@ export type FileSpaceScopeInput = {
   storage: StorageDefaults;
   minAccess?: "read" | "write";
   branchID?: string;
+  resolvedContext?: StorageGrantContext;
 };
 
 export const DEFAULT_BRANCH_ID = "main";
@@ -103,6 +104,12 @@ export type FileSpaceItemPage = {
   revision: number;
   items: FileSpaceItem[];
   nextCursor: string | null;
+};
+
+export type ResolvedFileSpacePaths = {
+  revision: number;
+  items: Array<FileSpaceItem | null>;
+  linkCounts: Record<string, number>;
 };
 
 export type FileSpaceGarbageCandidate = {
@@ -252,6 +259,15 @@ export type FileSpaceStore = {
     cursor?: string;
     limit: number;
   }): Promise<FileSpaceItemPage>;
+  resolveFileSpacePaths(input: FileSpaceScopeInput & {
+    branchID?: string;
+    paths: string[][];
+    includeLinkCounts?: boolean;
+  }): Promise<ResolvedFileSpacePaths>;
+  fileSpaceInodeLinkCounts(input: FileSpaceScopeInput & {
+    branchID?: string;
+    inodeIDs: string[];
+  }): Promise<Record<string, number>>;
   findAuthorizedObjectIdentity(input: FileSpaceScopeInput & { objectKey: string }): Promise<{ versionID?: string; etag?: string } | null>;
   principalScopeHash(input: FileSpaceScopeInput): Promise<string>;
   findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string; dekVersion?: number } | null>;
@@ -377,4 +393,44 @@ export function parseItemChunks(item: FileSpaceItem): FileSpaceItemChunk[] {
       uploadedAt: typeof chunk.uploadedAt === "string" ? chunk.uploadedAt : "",
     }];
   });
+}
+
+export function countInodeLinks(items: FileSpaceItem[], inodeIDs: Iterable<string>): Record<string, number> {
+  const needed = new Set(inodeIDs);
+  const counts: Record<string, number> = {};
+  if (needed.size === 0) return counts;
+  for (const item of items) {
+    if (item.inodeID && needed.has(item.inodeID)) {
+      counts[item.inodeID] = (counts[item.inodeID] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
+export function resolvePathsFromSnapshot(
+  snapshot: FileSpaceSnapshot,
+  paths: string[][],
+  caseSensitive: boolean,
+  includeLinkCounts?: boolean,
+): ResolvedFileSpacePaths {
+  const byParentAndName = new Map<string, FileSpaceItem>();
+  for (const item of snapshot.items) {
+    byParentAndName.set(`${item.parentItemID ?? ""}\0${itemNameKey(item.name, caseSensitive)}`, item);
+  }
+  const items: Array<FileSpaceItem | null> = paths.map((segments) => {
+    if (segments.length === 0) return null;
+    let currentParentID = "";
+    let current: FileSpaceItem | null = null;
+    for (let i = 0; i < segments.length; i += 1) {
+      const match = byParentAndName.get(`${currentParentID}\0${itemNameKey(segments[i]!, caseSensitive)}`) ?? null;
+      if (!match || (i < segments.length - 1 && match.kind !== "folder")) return null;
+      current = match;
+      currentParentID = match.id;
+    }
+    return current;
+  });
+  const linkCounts = includeLinkCounts
+    ? countInodeLinks(snapshot.items, items.flatMap((item) => item?.inodeID ? [item.inodeID] : []))
+    : {};
+  return { revision: snapshot.revision, items, linkCounts };
 }

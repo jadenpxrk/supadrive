@@ -21,19 +21,22 @@ import * as itemMutations from "./file-space-item-mutations.js";
 import {
   BranchConflictError,
   DEFAULT_BRANCH_ID,
+  countInodeLinks,
+  itemNameKey,
+  resolvePathsFromSnapshot,
   type CommittedItemMutation,
   type FileSpaceGarbageCandidate,
   type FileSpaceItemPage,
   type FileSpaceScopeInput,
   type FileSpaceSnapshot,
-  pendingUploadObjectKeys,
-  type PendingFileUpload,
+  type ResolvedFileSpacePaths,
 } from "./file-space-store.js";
 import { importLegacyItems } from "./memory-legacy-items.js";
 import { postgresItemMutationHost } from "./postgres-item-mutation-host.js";
 import { accessSatisfies, canManageTeam } from "./workspace-membership.js";
 import {
   activeBranchesForSpace,
+  adjustFileSpaceUsedBytes,
   currentRevision,
   decrementVersionBlobRefs,
   effectiveItemsForBranch,
@@ -47,6 +50,7 @@ import {
   insertIdempotency,
   insertTombstone,
   iso,
+  objectKeyHasReference,
   prefixedID,
   readIdempotency,
   recordGarbageCandidates,
@@ -114,7 +118,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       `, [input.now.toISOString(), input.fileSpaceID ?? null, limit, input.claimToken, input.claimExpiresAt.toISOString()])).rows;
       const candidates: FileSpaceGarbageCandidate[] = [];
       for (const row of rows) {
-        if (await this.garbageCandidateHasReference(client, row.file_space_id, row.object_key)) {
+        if (await objectKeyHasReference(client, row.file_space_id, row.object_key)) {
           await client.query(`
             DELETE FROM supadrive_file_space_garbage_candidates
             WHERE file_space_id = $1 AND object_key = $2 AND object_version_id = $3 AND claim_token = $4
@@ -220,41 +224,27 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     };
   }
 
-  private async garbageCandidateHasReference(client: Queryable, fileSpaceID: string, objectKey: string): Promise<boolean> {
-    const items = (await client.query<{ object_key: string | null; chunks: Array<Record<string, unknown>> | null }>(`
-      SELECT object_key, chunks FROM supadrive_file_space_items
-      WHERE file_space_id = $1
-    `, [fileSpaceID])).rows;
-    if (items.some((item) => item.object_key === objectKey
-      || (item.chunks ?? []).some((chunk) => chunk.key === objectKey))) {
-      return true;
-    }
-    const versions = (await client.query<{ object_key: string | null; chunks: Array<Record<string, unknown>> | null }>(`
-      SELECT object_key, chunks FROM supadrive_file_versions
-      WHERE file_space_id = $1
-    `, [fileSpaceID])).rows;
-    if (versions.some((v) => v.object_key === objectKey
-      || (v.chunks ?? []).some((chunk) => chunk.key === objectKey))) {
-      return true;
-    }
-    const blob = (await client.query<{ ref_count: number | string }>(`
-      SELECT ref_count FROM supadrive_blobs WHERE file_space_id = $1 AND object_key = $2
-    `, [fileSpaceID, objectKey])).rows[0];
-    if (blob && Number(blob.ref_count) > 0) return true;
-    const uploads = (await client.query<{ upload: PendingFileUpload }>(`
-      SELECT upload FROM supadrive_file_space_uploads WHERE file_space_id = $1
-    `, [fileSpaceID])).rows;
-    return uploads.some(({ upload }) => pendingUploadObjectKeys(upload).includes(objectKey));
+  private async queryInodeLinkCounts(client: Queryable, fileSpaceID: string, branchID: string, inodeIDs: string[]): Promise<Record<string, number>> {
+    if (inodeIDs.length === 0) return {};
+    const rows = (await client.query<{ inode_id: string; cnt: number | string }>(`
+      SELECT inode_id, count(*) AS cnt
+      FROM supadrive_file_space_items
+      WHERE file_space_id = $1 AND branch_id = $2 AND inode_id = ANY($3::text[]) AND deleted_at IS NULL
+      GROUP BY inode_id
+    `, [fileSpaceID, branchID, inodeIDs])).rows;
+    const counts: Record<string, number> = {};
+    for (const row of rows) counts[row.inode_id] = Number(row.cnt);
+    return counts;
   }
 
   async bootstrapFileSpace(input: FileSpaceScopeInput & { manifest: LegacyControlManifest | null }): Promise<boolean> {
     const context = await this.storageGrantContext(input);
-    return await this.database.transaction(async (client) => {
+    const bootstrapped = await this.database.transaction(async (client) => {
       const state = (await client.query<{ revision: number | string; bootstrapped: boolean }>(`
         SELECT revision, bootstrapped FROM supadrive_file_space_revisions
         WHERE file_space_id = $1 FOR UPDATE
       `, [input.fileSpaceID])).rows[0];
-      if (state?.bootstrapped) return false;
+      if (state?.bootstrapped) return null;
       const items = input.manifest ? importLegacyItems(input.fileSpaceID, input.manifest, () => {}) : [];
       for (const item of items) {
         await insertFileSpaceItem(client, item, Boolean(context.fileSpace.caseSensitive));
@@ -267,16 +257,21 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       `, [input.fileSpaceID, nextRev]);
       await ensureMainBranch(client, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
       await setBranchHead(client, input.fileSpaceID, DEFAULT_BRANCH_ID, nextRev);
-      return true;
+      return nextRev;
     });
+    if (bootstrapped === null) return false;
+    this.recordLocalRevision(input.fileSpaceID, bootstrapped);
+    return true;
   }
 
   async fileSpaceBootstrapState(input: FileSpaceScopeInput): Promise<{ bootstrapped: boolean; revision: number; publishedRevision: number }> {
     await this.storageGrantContext(input);
-    const row = (await this.database.query<{ bootstrapped: boolean; revision: number | string; published_revision: number | string }>(`
-      SELECT bootstrapped, revision, published_revision FROM supadrive_file_space_revisions WHERE file_space_id = $1
-    `, [input.fileSpaceID])).rows[0];
-    return { bootstrapped: row?.bootstrapped ?? false, revision: Number(row?.revision ?? 0), publishedRevision: Number(row?.published_revision ?? -1) };
+    return await this.readWithRevisionFence(input.fileSpaceID, async (db) => {
+      const row = (await db.query<{ bootstrapped: boolean; revision: number | string; published_revision: number | string }>(`
+        SELECT bootstrapped, revision, published_revision FROM supadrive_file_space_revisions WHERE file_space_id = $1
+      `, [input.fileSpaceID])).rows[0];
+      return { bootstrapped: row?.bootstrapped ?? false, revision: Number(row?.revision ?? 0), publishedRevision: Number(row?.published_revision ?? -1) };
+    });
   }
 
   async markFileSpacePublished(input: FileSpaceScopeInput & { revision: number }): Promise<boolean> {
@@ -328,12 +323,14 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       }
     }
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.updateFileSpaceItem(
         postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
         { ...input, ...(branchID ? { branchID } : {}) },
       ),
     );
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async linkFileSpaceItem(input: FileSpaceScopeInput & {
@@ -346,12 +343,14 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
     await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.parentItemID);
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.linkFileSpaceItem(
         postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
         { ...input, ...(branchID ? { branchID } : {}) },
       ),
     );
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async renameFileSpaceItem(input: FileSpaceScopeInput & {
@@ -368,12 +367,14 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.targetParentItemID);
     }
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.renameFileSpaceItem(
         postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
         { ...input, ...(branchID ? { branchID } : {}) },
       ),
     );
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async deleteFileSpaceItem(input: FileSpaceScopeInput & { itemID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string }): Promise<{ status: "committed"; itemID: string; revision: number }> {
@@ -386,33 +387,39 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
     }
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.deleteFileSpaceItem(
         postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
         { ...input, ...(branchID ? { branchID } : {}) },
       ),
     );
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async restoreFileSpaceItem(input: FileSpaceScopeInput & { itemID: string; idempotencyKey: string; baseRevision: number; baseVersion: number; requestFingerprint: string }): Promise<CommittedItemMutation> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
     await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
     const storage = await this.storageForTeam(input.teamID, input.storage);
-    return await this.database.transaction(async (client) =>
+    const result = await this.database.transaction(async (client) =>
       itemMutations.restoreFileSpaceItem(postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }), input),
     );
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async fileSpaceTrash(input: FileSpaceScopeInput): Promise<FileSpaceSnapshot> {
     await this.storageGrantContext(input);
-    const revision = await currentRevision(this.database, input.fileSpaceID);
-    const items = (await this.database.query<FileSpaceItemRow>(`
-      SELECT ${fileSpaceItemColumns}
-      FROM supadrive_file_space_items
-      WHERE file_space_id = $1 AND deleted_at IS NOT NULL
-      ORDER BY deleted_at DESC, id
-    `, [input.fileSpaceID])).rows.map(fileSpaceItemFromRow);
-    return { revision, items };
+    return await this.readWithRevisionFence(input.fileSpaceID, async (db) => db.transaction(async (client) => {
+      const revision = await currentRevision(client, input.fileSpaceID);
+      const items = (await client.query<FileSpaceItemRow>(`
+        SELECT ${fileSpaceItemColumns}
+        FROM supadrive_file_space_items
+        WHERE file_space_id = $1 AND deleted_at IS NOT NULL
+        ORDER BY deleted_at DESC, id
+      `, [input.fileSpaceID])).rows.map(fileSpaceItemFromRow);
+      return { revision, items };
+    }));
   }
 
   async emptyFileSpaceTrash(input: FileSpaceScopeInput): Promise<{ removed: number }> {
@@ -448,6 +455,10 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         `, [item.id, input.fileSpaceID]);
         if (result.rows[0]) deleted.push(item);
       }
+      const removedBytes = deleted
+        .filter((item) => item.kind === "file")
+        .reduce((total, item) => total + (item.sizeBytes ?? 0), 0);
+      await adjustFileSpaceUsedBytes(client, input.fileSpaceID, -removedBytes);
       const storagePrefix = joinPrefix(storage.prefix, input.teamID, input.workspaceID, input.fileSpaceID);
       const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
       const deleteRows = (await client.query<{ item_id: string; revision: number | string }>(`
@@ -501,17 +512,19 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
 
   async fileSpaceChanges(input: FileSpaceScopeInput & { after: number; limit: number }): Promise<{ revision: number; changes: FileSpaceChange[]; hasMore: boolean; snapshotRequired?: boolean }> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    const revision = await currentRevision(this.database, input.fileSpaceID);
-    if (!context.fullSpaceAccess) return { revision, changes: [], hasMore: false, snapshotRequired: true };
-    const rows = (await this.database.query<{ revision: number | string; operation: "upsert" | "delete"; item_id: string; item: FileSpaceItem | null }>(`
-      SELECT revision, operation, item_id, item FROM supadrive_file_space_changes
-      WHERE file_space_id = $1 AND revision > $2 ORDER BY revision ASC LIMIT $3
-    `, [input.fileSpaceID, input.after, input.limit + 1])).rows;
-    return {
-      revision,
-      changes: rows.slice(0, input.limit).map((row) => ({ revision: Number(row.revision), operation: row.operation, itemID: row.item_id, ...(row.item ? { item: row.item } : {}) })),
-      hasMore: rows.length > input.limit,
-    };
+    return await this.readWithRevisionFence(input.fileSpaceID, async (db) => {
+      const revision = await currentRevision(db, input.fileSpaceID);
+      if (!context.fullSpaceAccess) return { revision, changes: [], hasMore: false, snapshotRequired: true };
+      const rows = (await db.query<{ revision: number | string; operation: "upsert" | "delete"; item_id: string; item: FileSpaceItem | null }>(`
+        SELECT revision, operation, item_id, item FROM supadrive_file_space_changes
+        WHERE file_space_id = $1 AND revision > $2 ORDER BY revision ASC LIMIT $3
+      `, [input.fileSpaceID, input.after, input.limit + 1])).rows;
+      return {
+        revision,
+        changes: rows.slice(0, input.limit).map((row) => ({ revision: Number(row.revision), operation: row.operation, itemID: row.item_id, ...(row.item ? { item: row.item } : {}) })),
+        hasMore: rows.length > input.limit,
+      };
+    }, input.after);
   }
 
   async registerFileProviderPushToken(input: FileSpaceScopeInput & { deviceID: string; pushToken: string; environment: "sandbox" | "production" }): Promise<void> {
@@ -538,9 +551,9 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
   async fileSpaceSnapshot(input: FileSpaceScopeInput & { systemView?: boolean; branchID?: string }): Promise<FileSpaceSnapshot> {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
     const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
-    const snapshot = await this.database.transaction(async (client) => {
+    const snapshot = await this.readWithRevisionFence(input.fileSpaceID, async (db) => db.transaction(async (client) => {
       const revision = Number((await client.query<{ revision: number | string }>(`
-        SELECT revision FROM supadrive_file_space_revisions WHERE file_space_id = $1 FOR SHARE
+        SELECT revision FROM supadrive_file_space_revisions WHERE file_space_id = $1
       `, [input.fileSpaceID])).rows[0]?.revision ?? 0);
       if (branchID !== DEFAULT_BRANCH_ID) {
         const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
@@ -556,7 +569,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         ORDER BY id
       `, [input.fileSpaceID, branchID])).rows.map(fileSpaceItemFromRow);
       return { revision, items };
-    });
+    }));
     if (input.systemView || context.fullSpaceAccess) {
       return snapshot;
     }
@@ -572,7 +585,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
     const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
     if (!context.fullSpaceAccess || branchID !== DEFAULT_BRANCH_ID) {
-      const snapshot = await this.fileSpaceSnapshot({ ...input, branchID });
+      const snapshot = await this.fileSpaceSnapshot({ ...input, branchID, resolvedContext: context });
       const filtered = snapshot.items
         .filter((item) => input.parentItemID === undefined || item.parentItemID === input.parentItemID)
         .filter((item) => input.cursor === undefined || item.id > input.cursor);
@@ -584,9 +597,9 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         nextCursor: hasMore && items.length > 0 ? items[items.length - 1]!.id : null,
       };
     }
-    return await this.database.transaction(async (client) => {
+    return await this.readWithRevisionFence(input.fileSpaceID, async (db) => db.transaction(async (client) => {
       const revision = Number((await client.query<{ revision: number | string }>(`
-        SELECT revision FROM supadrive_file_space_revisions WHERE file_space_id = $1 FOR SHARE
+        SELECT revision FROM supadrive_file_space_revisions WHERE file_space_id = $1
       `, [input.fileSpaceID])).rows[0]?.revision ?? 0);
       const conditions = ["file_space_id = $1", "branch_id = $2", "deleted_at IS NULL"];
       const params: unknown[] = [input.fileSpaceID, branchID];
@@ -615,7 +628,82 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         items,
         nextCursor: hasMore && items.length > 0 ? items[items.length - 1]!.id : null,
       };
-    });
+    }));
+  }
+
+  async resolveFileSpacePaths(input: FileSpaceScopeInput & {
+    branchID?: string;
+    paths: string[][];
+    includeLinkCounts?: boolean;
+  }): Promise<ResolvedFileSpacePaths> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+    const caseSensitive = Boolean(context.fileSpace.caseSensitive);
+    if (branchID !== DEFAULT_BRANCH_ID || !context.fullSpaceAccess) {
+      const snapshot = await this.fileSpaceSnapshot({ ...input, branchID, resolvedContext: context });
+      return resolvePathsFromSnapshot(snapshot, input.paths, caseSensitive, input.includeLinkCounts);
+    }
+    return await this.readWithRevisionFence(input.fileSpaceID, async (db) => db.transaction(async (client) => {
+      const revision = Number((await client.query<{ revision: number | string }>(`
+        SELECT revision FROM supadrive_file_space_revisions WHERE file_space_id = $1
+      `, [input.fileSpaceID])).rows[0]?.revision ?? 0);
+      const maxDepth = input.paths.reduce((max, segments) => Math.max(max, segments.length), 0);
+      const items: Array<FileSpaceItem | null> = Array(input.paths.length).fill(null);
+      let frontier = input.paths.flatMap((segments, index) => segments.length > 0 ? [{ index, parentID: "" }] : []);
+      for (let depth = 0; depth < maxDepth && frontier.length > 0; depth += 1) {
+        const grouped = new Map<string, Set<string>>();
+        for (const entry of frontier) {
+          const key = itemNameKey(input.paths[entry.index]![depth]!, caseSensitive);
+          const group = grouped.get(entry.parentID) ?? new Set<string>();
+          group.add(key);
+          grouped.set(entry.parentID, group);
+        }
+        const resolved = new Map<string, FileSpaceItem>();
+        for (const [parentID, keySet] of grouped) {
+          const rows = (await client.query<FileSpaceItemRow>(`
+            SELECT ${fileSpaceItemColumns}
+            FROM supadrive_file_space_items
+            WHERE file_space_id = $1 AND branch_id = $2 AND coalesce(parent_item_id, '') = $3
+              AND name_key = ANY($4::text[]) AND deleted_at IS NULL
+          `, [input.fileSpaceID, branchID, parentID, [...keySet]])).rows;
+          for (const row of rows) {
+            const item = fileSpaceItemFromRow(row);
+            resolved.set(`${parentID}\0${itemNameKey(item.name, caseSensitive)}`, item);
+          }
+        }
+        const nextFrontier: Array<{ index: number; parentID: string }> = [];
+        for (const entry of frontier) {
+          const segments = input.paths[entry.index]!;
+          const match = resolved.get(`${entry.parentID}\0${itemNameKey(segments[depth]!, caseSensitive)}`);
+          if (!match) continue;
+          if (depth === segments.length - 1) {
+            items[entry.index] = match;
+          } else if (match.kind === "folder") {
+            nextFrontier.push({ index: entry.index, parentID: match.id });
+          }
+        }
+        frontier = nextFrontier;
+      }
+      const linkCounts = input.includeLinkCounts
+        ? await this.queryInodeLinkCounts(client, input.fileSpaceID, branchID, [...new Set(items.flatMap((item) => item?.inodeID ? [item.inodeID] : []))])
+        : {};
+      return { revision, items, linkCounts };
+    }));
+  }
+
+  async fileSpaceInodeLinkCounts(input: FileSpaceScopeInput & {
+    branchID?: string;
+    inodeIDs: string[];
+  }): Promise<Record<string, number>> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    const uniqueInodeIDs = [...new Set(input.inodeIDs.filter(Boolean))];
+    if (uniqueInodeIDs.length === 0) return {};
+    const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+    if (branchID !== DEFAULT_BRANCH_ID || !context.fullSpaceAccess) {
+      const snapshot = await this.fileSpaceSnapshot({ ...input, branchID, resolvedContext: context });
+      return countInodeLinks(snapshot.items, uniqueInodeIDs);
+    }
+    return await this.queryInodeLinkCounts({ query: this.database.readQuery.bind(this.database) }, input.fileSpaceID, branchID, uniqueInodeIDs);
   }
 
   async findAuthorizedObjectIdentity(input: FileSpaceScopeInput & { objectKey: string }): Promise<{ versionID?: string; etag?: string } | null> {
@@ -629,7 +717,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       }
       return direct ? { versionID: item.objectVersionID, etag: item.objectETag } : {};
     };
-    const directRows = (await this.database.query<FileSpaceItemRow>(`
+    const directRows = (await this.database.readQuery<FileSpaceItemRow>(`
       SELECT ${fileSpaceItemColumns}
       FROM supadrive_file_space_items
       WHERE file_space_id = $1 AND object_key = $2 AND deleted_at IS NULL
@@ -640,7 +728,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     }
     const chunkBaseMatch = /^(.*)\.chunk-\d{6}$/.exec(input.objectKey);
     if (chunkBaseMatch) {
-      const parentRows = (await this.database.query<FileSpaceItemRow>(`
+      const parentRows = (await this.database.readQuery<FileSpaceItemRow>(`
         SELECT ${fileSpaceItemColumns}
         FROM supadrive_file_space_items
         WHERE file_space_id = $1 AND object_key = $2 AND deleted_at IS NULL
@@ -651,7 +739,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         if (authorized) return authorized;
       }
     }
-    const legacyChunkRows = (await this.database.query<FileSpaceItemRow>(`
+    const legacyChunkRows = (await this.database.readQuery<FileSpaceItemRow>(`
       SELECT ${fileSpaceItemColumns}
       FROM supadrive_file_space_items
       WHERE file_space_id = $1 AND chunks IS NOT NULL AND deleted_at IS NULL
@@ -661,15 +749,16 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       const authorized = await authorize(item, false);
       if (authorized) return authorized;
     }
-    const activeBranches = await activeBranchesForSpace(this.database, input.fileSpaceID);
-    const versionRows = (await this.database.query<FileVersionRow>(`
+    const readClient: Queryable = { query: this.database.readQuery.bind(this.database) };
+    const activeBranches = await activeBranchesForSpace(readClient, input.fileSpaceID);
+    const versionRows = (await this.database.readQuery<FileVersionRow>(`
       SELECT ${fileVersionColumns}
       FROM supadrive_file_versions
       WHERE file_space_id = $1 AND object_key = $2
     `, [input.fileSpaceID, input.objectKey])).rows.map(fileVersionFromRow);
     for (const version of versionRows) {
       if (!activeBranches.has(version.branchID)) continue;
-      const itemRow = (await this.database.query<{ deleted_at: Date | string | null }>(`
+      const itemRow = (await this.database.readQuery<{ deleted_at: Date | string | null }>(`
         SELECT deleted_at FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
       `, [version.itemID, input.fileSpaceID])).rows[0];
       if ((!itemRow || itemRow.deleted_at) && !isItemNeededByActiveChildBranches({ branches: activeBranches, itemBranchID: version.branchID, itemDeleteRevision: null })) {
@@ -689,7 +778,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
 
   async findBlobBySha256(input: FileSpaceScopeInput & { contentSha256: string }): Promise<{ objectKey: string; sizeBytes: number; contentSha256: string; dekVersion?: number } | null> {
     await this.storageGrantContext({ ...input, minAccess: "read" });
-    const row = (await this.database.query<{ object_key: string; size_bytes: number | string; content_sha256: string; dek_version: number | string | null }>(`
+    const row = (await this.database.readQuery<{ object_key: string; size_bytes: number | string; content_sha256: string; dek_version: number | string | null }>(`
       SELECT object_key, size_bytes, content_sha256, dek_version
       FROM supadrive_blobs
       WHERE file_space_id = $1 AND content_sha256 = $2 AND ref_count > 0
@@ -747,9 +836,9 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
   }
 
   async listBranches(input: FileSpaceScopeInput): Promise<BranchSummary[]> {
-    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
-    await ensureMainBranch(this.database, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
-    const active = await activeBranchesForSpace(this.database, input.fileSpaceID);
+    await this.storageGrantContext({ ...input, minAccess: "read" });
+    const readClient: Queryable = { query: this.database.readQuery.bind(this.database) };
+    const active = await activeBranchesForSpace(readClient, input.fileSpaceID);
     return [...active.values()]
       .sort((a, b) => (a.id === DEFAULT_BRANCH_ID ? -1 : b.id === DEFAULT_BRANCH_ID ? 1 : a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)));
   }
@@ -778,8 +867,13 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
         UPDATE supadrive_branches SET deleted_at = $3
         WHERE file_space_id = $1 AND id = $2
       `, [input.fileSpaceID, input.branchID, input.now.toISOString()]);
-      const branchItems = (await client.query<{ id: string; parent_item_id: string | null }>(`
-        SELECT id, parent_item_id FROM supadrive_file_space_items
+      const branchItems = (await client.query<{
+        id: string;
+        parent_item_id: string | null;
+        kind: string;
+        size_bytes: number | string | null;
+      }>(`
+        SELECT id, parent_item_id, kind, size_bytes FROM supadrive_file_space_items
         WHERE file_space_id = $1 AND branch_id = $2
       `, [input.fileSpaceID, input.branchID])).rows;
       const branchItemIDs = new Set(branchItems.map((i) => i.id));
@@ -799,6 +893,10 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       for (const itemID of orderedIDs) {
         await client.query(`DELETE FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2`, [itemID, input.fileSpaceID]);
       }
+      const removedBytes = branchItems
+        .filter((item) => item.kind === "file")
+        .reduce((total, item) => total + Number(item.size_bytes ?? 0), 0);
+      await adjustFileSpaceUsedBytes(client, input.fileSpaceID, -removedBytes);
       await client.query(`
         DELETE FROM supadrive_branch_tombstones WHERE file_space_id = $1 AND branch_id = $2
       `, [input.fileSpaceID, input.branchID]);
@@ -840,7 +938,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
   }): Promise<LandBranchResult> {
     const context = await this.storageGrantContext({ ...input, minAccess: "write" });
     const caseSensitive = Boolean(context.fileSpace.caseSensitive);
-    return await this.database.transaction(async (client) => {
+    const result = await this.database.transaction(async (client) => {
       await ensureMainBranch(client, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
       const { source, targetBranchID, targetItems, sourceOverlayItems, plan } = await landPlanWith(client, context, input);
       if (plan.conflicts.length > 0) {
@@ -959,13 +1057,15 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       `, [input.fileSpaceID, source.id, revision]);
 
       return {
-        landed: true,
+        landed: true as const,
         revision,
         appliedCount,
         targetBranchID,
         sourceBranchID: source.id,
       };
     });
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async listFileVersions(input: FileSpaceScopeInput & {
@@ -976,7 +1076,8 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     const context = await this.storageGrantContext({ ...input, minAccess: "read" });
     const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
     const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
-    const activeBranches = await activeBranchesForSpace(this.database, input.fileSpaceID);
+    const readClient: Queryable = { query: this.database.readQuery.bind(this.database) };
+    const activeBranches = await activeBranchesForSpace(readClient, input.fileSpaceID);
     const chain = branchAncestorChain(activeBranches, branchID);
 
     const lineageIDs = new Set<string>([input.itemID]);
@@ -984,7 +1085,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     const seen = new Set<string>();
     while (currentID && !seen.has(currentID)) {
       seen.add(currentID);
-      const row: { origin_item_id: string | null } | undefined = (await this.database.query<{ origin_item_id: string | null }>(`
+      const row: { origin_item_id: string | null } | undefined = (await readClient.query<{ origin_item_id: string | null }>(`
         SELECT origin_item_id FROM supadrive_file_space_items WHERE id = $1 AND file_space_id = $2
       `, [currentID, input.fileSpaceID])).rows[0];
       if (!row?.origin_item_id) break;
@@ -992,7 +1093,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       currentID = row.origin_item_id;
     }
 
-    const allVersions = (await this.database.query<FileVersionRow>(`
+    const allVersions = (await readClient.query<FileVersionRow>(`
       SELECT ${fileVersionColumns} FROM supadrive_file_versions WHERE file_space_id = $1
     `, [input.fileSpaceID])).rows.map(fileVersionFromRow);
 
@@ -1022,12 +1123,12 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     this.requireBranchForContext(context, input.branchID);
     const branchID = input.branchID ?? context.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
     const caseSensitive = Boolean(context.fileSpace.caseSensitive);
-    const versions = await this.listFileVersions({ ...input, branchID, limit: 500 });
+    const versions = await this.listFileVersions({ ...input, branchID, limit: 500, resolvedContext: context });
     const target = versions.find((v) => v.version === input.targetVersion);
     if (!target) {
       throw new Error("version not found");
     }
-    return await this.database.transaction(async (client) => {
+    const result: CommittedItemMutation = await this.database.transaction(async (client) => {
       const effective = await effectiveItemsForBranch(client, input.fileSpaceID, branchID);
       const current = effective.find((candidate) => candidate.id === input.itemID || candidate.originItemID === input.itemID);
       if (!current) {
@@ -1053,6 +1154,8 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       await insertChange(client, input.fileSpaceID, { revision, operation: "upsert", itemID: nextItem.id, item: nextItem });
       return { status: "committed", item: nextItem, revision };
     });
+    this.recordLocalRevision(input.fileSpaceID, result.revision);
+    return result;
   }
 
   async principalScopeHash(input: FileSpaceScopeInput): Promise<string> {

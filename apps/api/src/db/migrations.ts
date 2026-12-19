@@ -924,6 +924,55 @@ export const migrations: Migration[] = [
       `,
     ],
   },
+  {
+    id: "027_scale_indexes_and_quota",
+    sql: [
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS used_bytes bigint NOT NULL DEFAULT 0",
+      "CREATE INDEX IF NOT EXISTS supadrive_file_spaces_purge_at_idx ON supadrive_file_spaces (purge_at) WHERE purge_at IS NOT NULL",
+      "CREATE INDEX IF NOT EXISTS supadrive_file_space_items_chunked_idx ON supadrive_file_space_items (file_space_id) WHERE chunk_size_bytes IS NOT NULL",
+      "ALTER TABLE supadrive_file_space_uploads ADD COLUMN IF NOT EXISTS team_id text",
+      "ALTER TABLE supadrive_file_space_uploads ADD COLUMN IF NOT EXISTS expires_at timestamptz",
+      "ALTER TABLE supadrive_file_space_uploads ADD COLUMN IF NOT EXISTS reserved_bytes bigint NOT NULL DEFAULT 0",
+      "ALTER TABLE supadrive_file_space_uploads ADD COLUMN IF NOT EXISTS item_id text",
+      "CREATE INDEX IF NOT EXISTS supadrive_file_space_uploads_team_expires_idx ON supadrive_file_space_uploads (team_id, expires_at)",
+      "CREATE INDEX IF NOT EXISTS supadrive_file_space_uploads_file_space_idx ON supadrive_file_space_uploads (file_space_id)",
+    ],
+    async run(client) {
+      const totals = (await client.query<{ file_space_id: string; total: number | string }>(`
+        SELECT file_space_id, sum(size_bytes) AS total
+        FROM supadrive_file_space_items
+        WHERE kind = 'file' AND size_bytes IS NOT NULL
+        GROUP BY file_space_id
+      `)).rows;
+      for (const row of totals) {
+        await client.query("UPDATE supadrive_file_spaces SET used_bytes = $2 WHERE id = $1", [row.file_space_id, Number(row.total)]);
+      }
+
+      const uploads = (await client.query<{
+        id: string;
+        upload: { expiresAt?: string; reservedBytes?: number; item?: { id?: string } };
+        team_id: string;
+      }>(`
+        SELECT u.id, u.upload, f.team_id
+        FROM supadrive_file_space_uploads u
+        JOIN supadrive_file_spaces f ON f.id = u.file_space_id
+        WHERE u.team_id IS NULL OR u.expires_at IS NULL
+      `)).rows;
+      for (const row of uploads) {
+        await client.query(`
+          UPDATE supadrive_file_space_uploads
+          SET team_id = $2, expires_at = $3, reserved_bytes = $4, item_id = $5
+          WHERE id = $1
+        `, [
+          row.id,
+          row.team_id,
+          row.upload.expiresAt ?? null,
+          Number(row.upload.reservedBytes ?? 0),
+          row.upload.item?.id ?? null,
+        ]);
+      }
+    },
+  },
 ];
 
 export async function runMigrations(database: Database): Promise<string[]> {
