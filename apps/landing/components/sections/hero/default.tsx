@@ -1,4 +1,6 @@
-import { ProductDemo } from "@/components/product-demo";
+import Link from "next/link";
+
+import { HeroPreview } from "@/components/hero-preview";
 import { Button } from "@/components/ui/button";
 import { siteConfig } from "@/config/site";
 import { pageContainerClass } from "@/lib/layout";
@@ -10,47 +12,50 @@ interface HeroProps {
 }
 
 export default function Hero({
-  title = "Cloud storage as local files. Stream on demand, 0 bytes on disk.",
+  title = "The shared POSIX filesystem for agents and large files.",
   className,
 }: HeroProps) {
   return (
-    <section
-      className={cn(
-        "relative flex flex-col items-center",
-        className,
-      )}
-    >
-        <div className={cn(pageContainerClass, "relative py-12 sm:py-20")}>
-          <div className="flex flex-col gap-8">
-            <div className="relative w-fit max-w-full">
-              <h1 className="text-2xl leading-tight font-medium text-balance">
-                {title}
-              </h1>
-              <div className="pointer-events-none absolute inset-0 border border-dashed border-brand bg-brand/8" />
-            </div>
+    <section className={cn("relative flex flex-col items-center", className)}>
+      <div className={cn(pageContainerClass, "relative py-12 sm:py-20")}>
+        <div className="flex flex-col gap-7">
+          <div className="relative w-fit max-w-3xl">
+            <h1 className="px-2 py-1 text-3xl leading-tight font-medium tracking-tight text-balance sm:text-4xl">
+              {title}
+            </h1>
+            <div className="border-brand bg-brand/8 pointer-events-none absolute inset-0 border border-dashed" />
+          </div>
 
-            <div className="text-muted-foreground flex flex-col gap-3 text-sm">
-              <p>
-                Browse your files in Spaces. Open them in the apps you already
-                use, with file data streamed as you need it.
-              </p>
-              <p>macOS and Windows · Linux coming soon</p>
-            </div>
+          <div className="text-muted-foreground flex max-w-2xl flex-col gap-3 text-base leading-relaxed">
+            <p>
+              Infinite space on any machine, backed by object storage. Shared
+              drives for Linux sandboxes and macOS.
+            </p>
+            <p className="text-sm">
+              Linux FUSE CLI and macOS 26 FSKit. Windows WinFsp experimental.
+            </p>
+          </div>
 
+          <div className="flex flex-wrap items-center gap-3">
             <Button asChild className="w-fit">
-              <a href={siteConfig.links.github}>
+              <a
+                href={siteConfig.links.github}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
                 View on GitHub
               </a>
             </Button>
-
+            <Button asChild variant="outline" className="w-fit">
+              <Link href="/use-cases">Explore Use Cases</Link>
+            </Button>
           </div>
         </div>
+      </div>
 
-        <div className={cn(pageContainerClass, "pb-12 sm:pb-20")}>
-          <div id="supadrive-demo">
-            <ProductDemo />
-          </div>
-        </div>
+      <div className={cn(pageContainerClass, "pb-16 sm:pb-24")}>
+        <HeroPreview />
+      </div>
     </section>
   );
 }

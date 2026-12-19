@@ -17,8 +17,8 @@ export function softwareApplicationJsonLd() {
     name: siteConfig.name,
     url: siteConfig.url,
     description: siteConfig.seo.description,
-    applicationCategory: "UtilitiesApplication",
-    operatingSystem: "macOS, Windows",
+    applicationCategory: "DeveloperApplication",
+    operatingSystem: "macOS 26+, Linux",
   };
 }
 
