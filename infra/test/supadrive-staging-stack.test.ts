@@ -1,5 +1,5 @@
 import { App } from "aws-cdk-lib";
-import { Template } from "aws-cdk-lib/assertions";
+import { Match, Template } from "aws-cdk-lib/assertions";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -26,6 +26,17 @@ function compatibilityTemplate(): Template {
     allowedLoginEmails: ["owner@example.com"],
     domainName: "api.staging.supadrive.app",
     allowLegacyStorageUploads: true,
+    env: { account: "111111111111", region: "us-east-1" },
+  }));
+}
+
+function byoTemplate(byoStorageRoleArns: string[]): Template {
+  const app = new App();
+  return Template.fromStack(new SupadriveStagingStack(app, "ByoStaging", {
+    alertEmail: "alerts@example.com",
+    allowedLoginEmails: ["owner@example.com"],
+    domainName: "api.staging.supadrive.app",
+    byoStorageRoleArns,
     env: { account: "111111111111", region: "us-east-1" },
   }));
 }
@@ -136,4 +147,58 @@ describe("SupadriveStagingStack", () => {
     expect(renderedTemplate).toContain("Hosted storage is Cloudflare R2");
     expect(renderedTemplate).not.toContain("StorageBucketName");
   });
+
+  it("creates a retained managed envelope key with rotation enabled", () => {
+    template.resourceCountIs("AWS::KMS::Key", 1);
+    template.hasResource("AWS::KMS::Key", {
+      Properties: {
+        Description: "Supadrive staging managed envelope encryption key",
+        EnableKeyRotation: true,
+      },
+      DeletionPolicy: "Retain",
+      UpdateReplacePolicy: "Retain",
+    });
+    template.hasOutput("EnvelopeEncryptionKeyArn", {});
+  });
+
+  it("grants the API role envelope key access and wires the key into the API env", () => {
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: ["kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey"],
+            Effect: "Allow",
+          }),
+        ]),
+      },
+    });
+    const renderedTemplate = JSON.stringify(template.toJSON());
+    expect(renderedTemplate).toContain("AWS_KMS_KEY_ARN=%s");
+    expect(renderedTemplate).toContain("AWS_REGION=%s");
+    expect(renderedTemplate).toContain("SUPADRIVE_MASTER_KEY_BASE64=%s");
+    expect(renderedTemplate).toContain(".SUPADRIVE_MASTER_KEY_BASE64 // empty");
+    expect(renderedTemplate).toContain("/opt/supadrive/master.key");
+    expect(renderedTemplate).toContain("chmod 600");
+  });
+
+  it("adds scoped sts:AssumeRole only for configured BYO storage roles", () => {
+    const actions = Object.values(template.findResources("AWS::IAM::Policy")).flatMap((policy) =>
+      (policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>)
+        .flatMap((statement) => statement.Action));
+    expect(actions).not.toContain("sts:AssumeRole");
+
+    const roleArn = "arn:aws:iam::222222222222:role/supadrive-byo";
+    byoTemplate([roleArn]).hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          { Action: "sts:AssumeRole", Effect: "Allow", Resource: roleArn },
+        ]),
+      },
+    });
+  }, 20_000);
+
+  it("rejects malformed BYO storage role ARNs", () => {
+    expect(() => byoTemplate(["arn:aws:iam::bad:role/x"])).toThrow("Invalid BYO storage role ARN");
+    expect(() => byoTemplate(["*"])).toThrow("Invalid BYO storage role ARN");
+  }, 20_000);
 });

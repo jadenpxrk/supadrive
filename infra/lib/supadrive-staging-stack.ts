@@ -10,6 +10,7 @@ import {
   aws_cloudwatch_actions as cloudwatchActions,
   aws_ec2 as ec2,
   aws_iam as iam,
+  aws_kms as kms,
   aws_logs as logs,
   aws_rds as rds,
   aws_secretsmanager as secretsmanager,
@@ -26,11 +27,13 @@ export type SupadriveStagingStackProps = StackProps & {
   allowedLoginEmails: string[];
   domainName: string;
   allowLegacyStorageUploads?: boolean;
+  byoStorageRoleArns?: string[];
 };
 
 const databaseName = "supadrive";
 const caddyImage = "caddy:2.11.4-alpine";
 const rdsCertificateBundlePath = "/opt/supadrive/global-bundle.pem";
+const masterKeyPath = "/opt/supadrive/master.key";
 const rdsCertificateBundleUrl = "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem";
 
 export class SupadriveStagingStack extends Stack {
@@ -48,6 +51,11 @@ export class SupadriveStagingStack extends Stack {
       || props.allowedLoginEmails.some((email) => !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email))
     ) {
       throw new Error("At least one valid Supadrive staging login email is required");
+    }
+    const byoStorageRoleArns = props.byoStorageRoleArns ?? [];
+    const invalidRoleArn = byoStorageRoleArns.find((arn) => !/^arn:aws[a-z-]*:iam::\d{12}:role\/.+$/.test(arn));
+    if (invalidRoleArn !== undefined) {
+      throw new Error(`Invalid BYO storage role ARN: ${invalidRoleArn}`);
     }
     const allowedLoginEmails = props.allowedLoginEmails.map((email) => email.toLowerCase()).join(",");
 
@@ -122,6 +130,12 @@ export class SupadriveStagingStack extends Stack {
       },
     });
     applicationSecret.applyRemovalPolicy(RemovalPolicy.RETAIN);
+
+    const envelopeKey = new kms.Key(this, "EnvelopeEncryptionKey", {
+      description: "Supadrive staging managed envelope encryption key",
+      enableKeyRotation: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
 
     const apiLogGroup = new logs.LogGroup(this, "ApiLogGroup", {
       retention: logs.RetentionDays.ONE_MONTH,
@@ -206,6 +220,13 @@ export class SupadriveStagingStack extends Stack {
     database.secret?.grantRead(apiRole);
     applicationSecret.grantRead(apiRole);
     apiLogGroup.grantWrite(apiRole);
+    envelopeKey.grant(apiRole, "kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey");
+    if (byoStorageRoleArns.length > 0) {
+      apiRole.addToPolicy(new iam.PolicyStatement({
+        actions: ["sts:AssumeRole"],
+        resources: byoStorageRoleArns,
+      }));
+    }
 
     const apiInstance = new ec2.Instance(this, "ApiInstance", {
       vpc,
@@ -279,6 +300,8 @@ API_IMAGE_URI='${apiImage.imageUri}'
 DATABASE_SECRET_ID='${database.secret?.secretArn}'
 APPLICATION_SECRET_ID='${applicationSecret.secretArn}'
 ENV_FILE='/opt/supadrive/api.env'
+KMS_KEY_ARN='${envelopeKey.keyArn}'
+MASTER_KEY_FILE='${masterKeyPath}'
 
 database_secret_json="$(aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$DATABASE_SECRET_ID" --query SecretString --output text)"
 application_secret_json="$(aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$APPLICATION_SECRET_ID" --query SecretString --output text)"
@@ -297,6 +320,14 @@ storage_region="$(jq -r '.SUPADRIVE_STORAGE_REGION // "auto"' <<<"$application_s
 storage_endpoint_url="$(jq -r '.SUPADRIVE_STORAGE_ENDPOINT_URL // empty' <<<"$application_secret_json")"
 storage_access_key_id="$(jq -r '.SUPADRIVE_STORAGE_ACCESS_KEY_ID // empty' <<<"$application_secret_json")"
 storage_secret_access_key="$(jq -r '.SUPADRIVE_STORAGE_SECRET_ACCESS_KEY // empty' <<<"$application_secret_json")"
+master_key_base64="$(jq -r '.SUPADRIVE_MASTER_KEY_BASE64 // empty' <<<"$application_secret_json")"
+if [[ -z "$master_key_base64" ]]; then
+  if [[ ! -s "$MASTER_KEY_FILE" ]]; then
+    (umask 077 && head -c 32 /dev/urandom | base64 -w0 > "$MASTER_KEY_FILE")
+  fi
+  chmod 600 "$MASTER_KEY_FILE"
+  master_key_base64="$(cat "$MASTER_KEY_FILE")"
+fi
 database_url="postgresql://$database_user:$database_password@$database_host:$database_port/${databaseName}?sslmode=verify-full&sslrootcert=${rdsCertificateBundlePath}"
 
 if [[ -z "$storage_bucket" || -z "$storage_endpoint_url" || -z "$storage_access_key_id" || -z "$storage_secret_access_key" ]]; then
@@ -313,6 +344,9 @@ umask 077
   echo 'NODE_ENV=production'
   echo 'HOST=0.0.0.0'
   echo 'PORT=8080'
+  printf 'AWS_REGION=%s\\n' "$AWS_REGION"
+  printf 'AWS_KMS_KEY_ARN=%s\\n' "$KMS_KEY_ARN"
+  printf 'SUPADRIVE_MASTER_KEY_BASE64=%s\\n' "$master_key_base64"
   printf 'DATABASE_URL=%s\\n' "$database_url"
   printf 'SESSION_SECRET=%s\\n' "$session_secret"
   printf 'EMAIL_PROVIDER_API_KEY=%s\\n' "$email_provider_api_key"
@@ -433,6 +467,9 @@ SERVICE_UNIT`,
     });
     new CfnOutput(this, "ApplicationSecretName", {
       value: applicationSecret.secretName,
+    });
+    new CfnOutput(this, "EnvelopeEncryptionKeyArn", {
+      value: envelopeKey.keyArn,
     });
     new CfnOutput(this, "ApiLogGroupName", {
       value: apiLogGroup.logGroupName,
