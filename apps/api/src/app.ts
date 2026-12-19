@@ -9,9 +9,11 @@ import type { ReadinessCheck, SupadriveRouteContext } from "./routes/app-context
 import { registerAuthRoutes } from "./routes/auth-routes.js";
 import { registerAISearchRoutes } from "./routes/ai-search-routes.js";
 import { registerBranchRoutes } from "./routes/branch-routes.js";
+import { registerE2eeRoutes } from "./routes/e2ee-routes.js";
 import { registerFileSpaceRoutes } from "./routes/file-space-routes.js";
 import { registerFilesApiRoutes } from "./routes/files-api-routes.js";
 import { registerKeyRoutes } from "./routes/key-routes.js";
+import { registerMcpRoutes } from "./routes/mcp-routes.js";
 import { registerStorageRoutes, type StorageBucketValidator } from "./routes/storage-routes.js";
 import { registerThumbnailRoutes } from "./routes/thumbnail-routes.js";
 import { registerTeamRoutes } from "./routes/team-routes.js";
@@ -142,6 +144,8 @@ export function createApp(deps: AppDependencies = {}): Hono {
   registerKeyRoutes(app, ctx);
   registerBranchRoutes(app, ctx);
   registerFilesApiRoutes(app, ctx);
+  registerE2eeRoutes(app, ctx);
+  registerMcpRoutes(app, ctx);
   registerAISearchRoutes(app, ctx);
   registerThumbnailRoutes(app, ctx);
   app.notFound((context) => context.text("not found", 404));

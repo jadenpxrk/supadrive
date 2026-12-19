@@ -15,6 +15,17 @@ export type ApiConfig = {
   fileProviderPush: FileProviderPushConfig;
   masterKeyBase64?: string;
   kms?: KmsConfig;
+  regions?: RegionConfig;
+};
+
+export type RegionConfig = {
+  multiZone: string[];
+  highPerformance: string[];
+};
+
+export const defaultRegions: RegionConfig = {
+  multiZone: ["us-east-1", "us-west-2", "eu-west-1", "ap-southeast-2"],
+  highPerformance: ["us-east-1", "us-west-2"],
 };
 
 export type KmsConfig = {
@@ -108,6 +119,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       endpointURL: env.SUPADRIVE_KMS_ENDPOINT_URL,
       defaultKeyArn: env.AWS_KMS_KEY_ARN,
     },
+    regions: {
+      multiZone: parseList(env.SUPADRIVE_MULTI_ZONE_REGIONS, defaultRegions.multiZone),
+      highPerformance: parseList(env.SUPADRIVE_HIGH_PERFORMANCE_REGIONS, defaultRegions.highPerformance),
+    },
   };
   validateConfig(config);
   return config;
@@ -125,6 +140,11 @@ function parseEmailList(value: string | undefined): string[] {
     .split(",")
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean))];
+}
+
+function parseList(value: string | undefined, fallback: string[]): string[] {
+  const items = [...new Set((value ?? "").split(",").map((item) => item.trim()).filter(Boolean))];
+  return items.length > 0 ? items : fallback;
 }
 
 function parseInteger(value: string | undefined, fallback: number): number {

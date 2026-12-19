@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
 
 import type { AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
+import type { E2eeDeviceRecord, E2eeDeviceStatus, E2eeOwnerState } from "../contracts/e2ee.js";
 import type {
   CreateFileSpaceResponse,
   CreateTeamResponse,
   EncryptionMode,
+  FileSpace,
   FileSpaceAccess,
+  StorageClass,
+  Workspace,
   GrantedFileSpaceAccess,
   LoginResponse,
   TeamDirectory,
@@ -25,6 +29,7 @@ import {
   type FileSpaceAuthScope,
   type FileSpaceEncryptionRecord,
   type LoginCode,
+  type NewAccessKeyRecord,
   type RotatedFileSpaceEncryptionKey,
   type SessionRecord,
   type StorageDefaults,
@@ -50,6 +55,8 @@ export { importLegacyItems } from "./memory-legacy-items.js";
 
 export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountStore {
   private readonly fileLocks = new Map<string, FileLockRecord>();
+  private readonly e2eeOwners = new Map<string, E2eeOwnerState>();
+  private readonly e2eeDeviceRecords = new Map<string, E2eeDeviceRecord>();
 
   async createUser(input: { email: string; name?: string }): Promise<User> {
     const existingID = this.state.usersByEmail.get(input.email);
@@ -228,15 +235,23 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     encryptionMode?: EncryptionMode;
     kmsKeyArn?: string;
     wrappedDek?: string;
+    storageClass?: StorageClass;
+    region?: string;
   }): Promise<CreateFileSpaceResponse> {
-    const session = this.state.sessions.get(input.token);
-    if (!session || Date.parse(session.expiresAt) <= input.now.getTime()) {
-      throw new Error("session expired");
+    let userID: string;
+    if (isAccessKeyToken(input.token)) {
+      const key = await this.resolveAccessKey(input);
+      if (!key.isAdmin || key.fileSpaceID !== null || key.teamID !== input.teamID || key.workspaceID !== input.workspaceID) {
+        throw new Error("forbidden");
+      }
+      userID = key.createdBy;
+    } else {
+      userID = this.requireLiveSession(input.token, input.now).userID;
     }
-    if (!this.isTeamMember(input.teamID, session.userID)) {
+    if (!this.isTeamMember(input.teamID, userID)) {
       throw new Error("team not found");
     }
-    const user = this.state.users.get(session.userID);
+    const user = this.state.users.get(userID);
     const team = this.state.teams.get(input.teamID);
     const workspace = this.state.workspaces.get(input.workspaceID);
     if (!user || !team || !workspace || workspace.teamID !== input.teamID) {
@@ -256,6 +271,8 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
       encryptionMode,
       kmsKeyArn: input.kmsKeyArn ?? null,
       dekVersion: 1,
+      storageClass: input.storageClass ?? "multi-zone",
+      ...(input.region ? { region: input.region } : {}),
       createdBy: user.id,
       createdAt: new Date().toISOString(),
     };
@@ -308,15 +325,22 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     now: Date;
     storage: StorageDefaults;
     confirmationPhrase: string;
-    code: string;
+    code?: string;
   }): Promise<{ purgeAt: string }> {
     if (input.confirmationPhrase !== fileSpaceDeletionPhrase) {
       throw new Error("Type delete space to confirm.");
     }
     const context = await this.storageGrantContext({ ...input, minAccess: "write" });
-    const codeUser = await this.consumeLoginCode({ email: context.user.email, code: input.code, now: input.now });
-    if (codeUser.id !== context.user.id) {
-      throw new Error("invalid sign-in code");
+    if (context.principalKind === "access_key") {
+      const key = await this.resolveAccessKey(input);
+      if (!key.isAdmin || key.fileSpaceID !== null) {
+        throw new Error("forbidden");
+      }
+    } else {
+      const codeUser = await this.consumeLoginCode({ email: context.user.email, code: input.code ?? "", now: input.now });
+      if (codeUser.id !== context.user.id) {
+        throw new Error("invalid sign-in code");
+      }
     }
     const fileSpace = this.state.fileSpaces.get(input.fileSpaceID);
     if (!fileSpace) {
@@ -787,18 +811,37 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     if (!this.canAccessFileSpace(session.userID, fileSpace.id, "write")) {
       throw new Error("forbidden");
     }
+    return this.insertAccessKey({
+      teamID: input.teamID,
+      workspaceID: input.workspaceID,
+      fileSpaceID: input.fileSpaceID,
+      branchID: input.branchID ?? null,
+      name: input.name,
+      access: input.access,
+      isAdmin: false,
+      ownerType: "user",
+      parentKeyID: null,
+      createdBy: session.userID,
+      expiresAt: input.expiresAt,
+      now: input.now,
+    });
+  }
+
+  async insertAccessKey(input: NewAccessKeyRecord): Promise<CreatedAccessKey> {
     const { secret, keyPrefix, keyHash } = generateAccessKeySecret();
     const record = {
       id: prefixedID("key"),
       teamID: input.teamID,
       workspaceID: input.workspaceID,
       fileSpaceID: input.fileSpaceID,
-      branchID: input.branchID ?? null,
+      branchID: input.branchID,
       name: input.name,
       keyPrefix,
       keyHash,
-      access: input.access,
-      createdBy: session.userID,
+      access: input.isAdmin ? "admin" as const : input.access,
+      ownerType: input.ownerType,
+      parentKeyID: input.parentKeyID,
+      createdBy: input.createdBy,
       createdAt: input.now.toISOString(),
       expiresAt: input.expiresAt,
       revokedAt: null,
@@ -807,6 +850,142 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
     this.state.accessKeys.set(record.id, record);
     const { keyHash: _keyHash, ...summary } = record;
     return { ...summary, secret };
+  }
+
+  async accessKeyByID(keyID: string): Promise<AccessKeySummary | null> {
+    const key = this.state.accessKeys.get(keyID);
+    if (!key) return null;
+    const { keyHash: _keyHash, ...summary } = key;
+    return summary;
+  }
+
+  async listAccessKeyRecords(filter: { teamID?: string; workspaceID?: string; createdBy?: string }): Promise<AccessKeySummary[]> {
+    return [...this.state.accessKeys.values()]
+      .filter((key) =>
+        (filter.teamID === undefined || key.teamID === filter.teamID)
+        && (filter.workspaceID === undefined || key.workspaceID === filter.workspaceID)
+        && (filter.createdBy === undefined || key.createdBy === filter.createdBy))
+      .sort((left, right) =>
+        Date.parse(right.createdAt) - Date.parse(left.createdAt)
+        || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+      .map(({ keyHash: _keyHash, ...summary }) => summary);
+  }
+
+  async revokeAccessKeyIDs(input: { keyIDs: string[]; now: Date }): Promise<void> {
+    for (const keyID of input.keyIDs) {
+      const key = this.state.accessKeys.get(keyID);
+      if (key && !key.revokedAt) key.revokedAt = input.now.toISOString();
+    }
+  }
+
+  async sessionUserID(input: { token: string; now: Date }): Promise<string> {
+    if (isAccessKeyToken(input.token)) throw new Error("forbidden");
+    return this.requireLiveSession(input.token, input.now).userID;
+  }
+
+  async memberRole(input: { teamID: string; userID: string }): Promise<TeamRole | null> {
+    return this.teamRole(input.teamID, input.userID);
+  }
+
+  async workspaceByIDRecord(workspaceID: string): Promise<Workspace | null> {
+    return this.state.workspaces.get(workspaceID) ?? null;
+  }
+
+  async workspaceFileSpaces(workspaceID: string): Promise<FileSpace[]> {
+    return [...this.state.fileSpaces.values()]
+      .filter((fileSpace) => fileSpace.workspaceID === workspaceID && !fileSpace.purgeAt)
+      .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+  }
+
+  async e2eeOwnerState(fileSpaceID: string): Promise<E2eeOwnerState> {
+    return { ...(this.e2eeOwners.get(fileSpaceID) ?? { fileSpaceID, ownerFingerprint: null, signingPublicKey: null, signingGeneration: 1 }) };
+  }
+
+  async setE2eeOwner(input: { fileSpaceID: string; ownerFingerprint: string; signingPublicKey: string }): Promise<E2eeOwnerState> {
+    const current = await this.e2eeOwnerState(input.fileSpaceID);
+    const next = { ...current, ownerFingerprint: input.ownerFingerprint, signingPublicKey: input.signingPublicKey };
+    this.e2eeOwners.set(input.fileSpaceID, next);
+    return { ...next };
+  }
+
+  async rotateE2eeSigning(input: {
+    fileSpaceID: string;
+    signingPublicKey: string;
+    rewrappedGrants: Array<{ deviceFingerprint: string; wrappedDriveKey: string }>;
+    now: Date;
+  }): Promise<E2eeOwnerState> {
+    const current = await this.e2eeOwnerState(input.fileSpaceID);
+    const next = { ...current, signingPublicKey: input.signingPublicKey, signingGeneration: current.signingGeneration + 1 };
+    for (const grant of input.rewrappedGrants) {
+      const device = this.e2eeDeviceRecords.get(`${input.fileSpaceID}\0${grant.deviceFingerprint}`);
+      if (!device || device.status !== "granted") continue;
+      Object.assign(device, { wrappedDriveKey: grant.wrappedDriveKey, signingGeneration: next.signingGeneration, updatedAt: input.now.toISOString() });
+    }
+    this.e2eeOwners.set(input.fileSpaceID, next);
+    return { ...next };
+  }
+
+  async upsertE2eeDeviceRequest(input: {
+    fileSpaceID: string;
+    deviceFingerprint: string;
+    publicKeyBase64: string;
+    access: GrantedFileSpaceAccess;
+    requestedBy: string;
+    now: Date;
+  }): Promise<E2eeDeviceRecord> {
+    const key = `${input.fileSpaceID}\0${input.deviceFingerprint}`;
+    const existing = this.e2eeDeviceRecords.get(key);
+    const timestamp = input.now.toISOString();
+    const record: E2eeDeviceRecord = {
+      fileSpaceID: input.fileSpaceID,
+      deviceFingerprint: input.deviceFingerprint,
+      publicKeyBase64: input.publicKeyBase64,
+      wrappedDriveKey: null,
+      status: "pending",
+      access: input.access,
+      signingGeneration: existing?.signingGeneration ?? 1,
+      requestedBy: input.requestedBy,
+      grantedBy: null,
+      createdAt: existing?.createdAt ?? timestamp,
+      updatedAt: timestamp,
+    };
+    this.e2eeDeviceRecords.set(key, record);
+    return { ...record };
+  }
+
+  async e2eeDevices(input: { fileSpaceID: string; status?: E2eeDeviceStatus }): Promise<E2eeDeviceRecord[]> {
+    return [...this.e2eeDeviceRecords.values()]
+      .filter((device) => device.fileSpaceID === input.fileSpaceID && (input.status === undefined || device.status === input.status))
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.deviceFingerprint.localeCompare(right.deviceFingerprint))
+      .map((device) => ({ ...device }));
+  }
+
+  async e2eeDevice(input: { fileSpaceID: string; deviceFingerprint: string }): Promise<E2eeDeviceRecord | null> {
+    const device = this.e2eeDeviceRecords.get(`${input.fileSpaceID}\0${input.deviceFingerprint}`);
+    return device ? { ...device } : null;
+  }
+
+  async updateE2eeDevice(input: {
+    fileSpaceID: string;
+    deviceFingerprint: string;
+    status: E2eeDeviceStatus;
+    wrappedDriveKey: string | null;
+    access?: GrantedFileSpaceAccess;
+    grantedBy?: string;
+    now: Date;
+  }): Promise<E2eeDeviceRecord | null> {
+    const device = this.e2eeDeviceRecords.get(`${input.fileSpaceID}\0${input.deviceFingerprint}`);
+    if (!device) return null;
+    const owner = await this.e2eeOwnerState(input.fileSpaceID);
+    Object.assign(device, {
+      status: input.status,
+      wrappedDriveKey: input.wrappedDriveKey,
+      ...(input.access ? { access: input.access } : {}),
+      ...(input.grantedBy ? { grantedBy: input.grantedBy } : {}),
+      ...(input.status === "granted" ? { signingGeneration: owner.signingGeneration } : {}),
+      updatedAt: input.now.toISOString(),
+    });
+    return { ...device };
   }
 
   async listAccessKeys(input: {

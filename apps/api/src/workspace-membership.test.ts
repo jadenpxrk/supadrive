@@ -89,7 +89,7 @@ describe("workspace membership API", () => {
     expect(first.status).toBe(200);
     const duplicate = await postJSON(app, `/v1/teams/${teamID}/invites`, { email: "editor@example.com" }, ownerToken);
     expect(duplicate.status).toBe(409);
-    await expect(duplicate.json()).resolves.toEqual({ error: "invite already pending", code: "already_member" });
+    await expect(duplicate.json()).resolves.toEqual({ error: "invite already pending", code: "already_member", effect: "None" });
   });
 
   it("rejects inviting an existing member", async () => {
@@ -97,14 +97,14 @@ describe("workspace membership API", () => {
     await inviteAndAccept(app, ownerToken, teamID, "editor@example.com", "mac-editor");
     const again = await postJSON(app, `/v1/teams/${teamID}/invites`, { email: "editor@example.com" }, ownerToken);
     expect(again.status).toBe(409);
-    await expect(again.json()).resolves.toEqual({ error: "already a member", code: "already_member" });
+    await expect(again.json()).resolves.toEqual({ error: "already a member", code: "already_member", effect: "None" });
   });
 
   it("rejects inviting yourself", async () => {
     const { app, ownerToken, teamID } = await createWorkspace();
     const response = await postJSON(app, `/v1/teams/${teamID}/invites`, { email: "owner@example.com" }, ownerToken);
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "cannot invite yourself", code: "forbidden" });
+    await expect(response.json()).resolves.toEqual({ error: "cannot invite yourself", code: "forbidden", effect: "None" });
   });
 
   it("lets only owners invite", async () => {
@@ -112,7 +112,7 @@ describe("workspace membership API", () => {
     const member = await inviteAndAccept(app, ownerToken, teamID, "editor@example.com", "mac-editor");
     const response = await postJSON(app, `/v1/teams/${teamID}/invites`, { email: "other@example.com" }, member.sessionToken);
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: "forbidden", code: "forbidden" });
+    await expect(response.json()).resolves.toEqual({ error: "forbidden", code: "forbidden", effect: "None" });
   });
 
   it("revokes a pending invite", async () => {
@@ -154,7 +154,7 @@ describe("workspace membership API", () => {
     }
     const overflow = await postJSON(app, `/v1/teams/${teamID}/invites`, { email: "overflow@example.com" }, ownerToken);
     expect(overflow.status).toBe(409);
-    await expect(overflow.json()).resolves.toEqual({ error: "workspace seat limit reached", code: "seat_limit" });
+    await expect(overflow.json()).resolves.toEqual({ error: "workspace seat limit reached", code: "seat_limit", effect: "None" });
   });
 
   it("lets a member leave and keeps quota after removal", async () => {
@@ -178,10 +178,10 @@ describe("workspace membership API", () => {
     const ownerID = (await readDirectory(app, teamID, ownerToken)).currentUserID;
     const remove = await requestJSON(app, "DELETE", `/v1/teams/${teamID}/members/${ownerID}`, undefined, ownerToken);
     expect(remove.status).toBe(403);
-    await expect(remove.json()).resolves.toEqual({ error: "transfer ownership before removing the owner", code: "forbidden" });
+    await expect(remove.json()).resolves.toEqual({ error: "transfer ownership before removing the owner", code: "forbidden", effect: "None" });
     const demote = await requestJSON(app, "PATCH", `/v1/teams/${teamID}/members/${ownerID}`, { role: "member" }, ownerToken);
     expect(demote.status).toBe(403);
-    await expect(demote.json()).resolves.toEqual({ error: "ownership must be transferred", code: "forbidden" });
+    await expect(demote.json()).resolves.toEqual({ error: "ownership must be transferred", code: "forbidden", effect: "None" });
   });
 
   it("transfers ownership and lets the new owner remove the former owner", async () => {

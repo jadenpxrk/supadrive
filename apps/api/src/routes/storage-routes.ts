@@ -1,6 +1,7 @@
 import { HeadBucketCommand } from "@aws-sdk/client-s3";
 import type { Hono } from "hono";
 
+import { defaultRegions } from "../config.js";
 import { putTeamStorageConfigSchema, type TeamStorageConfigResponse } from "../contracts/storage-config.js";
 import type { StsCredentialProvider } from "../services/aws-sts.js";
 import { encryptSecretString } from "../services/envelope-crypto.js";
@@ -62,6 +63,15 @@ function toStorageConfigResponse(record: TeamStorageConfigRecord): TeamStorageCo
 
 export function registerStorageRoutes(app: Hono, ctx: SupadriveRouteContext): void {
   const { config, store, now, masterKey, storageBucketValidator } = ctx;
+
+  app.get("/v1/regions", (context) => {
+    const { multiZone, highPerformance } = config.regions ?? defaultRegions;
+    return context.json({
+      regions: [...new Set([...multiZone, ...highPerformance])],
+      multiZoneRegions: multiZone,
+      highPerformanceRegions: highPerformance,
+    });
+  });
 
   app.get("/v1/teams/:teamID/storage", async (context) => {
     try {

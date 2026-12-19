@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "crypto";
 
 import type { FileSpaceAccess } from "../contracts/account.js";
-import type { BranchSummary, FileVersionEntry, LandBranchResult } from "../contracts/branches.js";
+import type { BranchSummary, FileVersionEntry, LandBranchPreview, LandBranchResult } from "../contracts/branches.js";
 import { branchSlugSchema } from "../contracts/branches.js";
 import type {
   FileSpaceChange,
@@ -9,10 +9,11 @@ import type {
   LegacyControlManifest,
 } from "../contracts/files.js";
 import type { Queryable } from "../db/postgres.js";
-import { joinPrefix, type ResolvedFileSpaceItemLink, type StorageDefaults } from "./account-store.js";
+import { joinPrefix, type ResolvedFileSpaceItemLink, type StorageDefaults, type StorageGrantContext } from "./account-store.js";
 import {
   branchAncestorChain,
   computeLandPlan,
+  landPreview,
   isItemNeededByActiveChildBranches,
   itemFromVersion,
 } from "./branch-logic.js";
@@ -329,6 +330,24 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     const storage = await this.storageForTeam(input.teamID, input.storage);
     return await this.database.transaction(async (client) =>
       itemMutations.updateFileSpaceItem(
+        postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
+        { ...input, ...(branchID ? { branchID } : {}) },
+      ),
+    );
+  }
+
+  async linkFileSpaceItem(input: FileSpaceScopeInput & {
+    itemID: string; parentItemID: string | null; name: string; nameKey?: string;
+    idempotencyKey: string; modifiedAt: string; requestFingerprint: string;
+  }): Promise<CommittedItemMutation> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
+    await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.itemID);
+    await this.requireWriteForContext(context, input.teamID, input.fileSpaceID, input.parentItemID);
+    const storage = await this.storageForTeam(input.teamID, input.storage);
+    return await this.database.transaction(async (client) =>
+      itemMutations.linkFileSpaceItem(
         postgresItemMutationHost(client, { ...input, storage, caseSensitive: Boolean(context.fileSpace.caseSensitive) }),
         { ...input, ...(branchID ? { branchID } : {}) },
       ),
@@ -807,6 +826,13 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     });
   }
 
+  async previewLandBranch(input: FileSpaceScopeInput & { sourceBranchID: string; targetBranchID?: string }): Promise<LandBranchPreview> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    await ensureMainBranch(this.database, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
+    const { source, targetBranchID, plan } = await landPlanWith(this.database, context, input);
+    return landPreview(source.id, targetBranchID, plan);
+  }
+
   async landBranch(input: FileSpaceScopeInput & {
     sourceBranchID: string;
     targetBranchID?: string;
@@ -816,58 +842,7 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
     const caseSensitive = Boolean(context.fileSpace.caseSensitive);
     return await this.database.transaction(async (client) => {
       await ensureMainBranch(client, input.fileSpaceID, context.fileSpace.createdBy, context.fileSpace.createdAt);
-      const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
-      const source = activeBranches.get(input.sourceBranchID);
-      if (!source) {
-        throw new Error("branch not found");
-      }
-      const targetBranchID = input.targetBranchID ?? source.parentBranchID;
-      if (!targetBranchID) {
-        throw new Error("cannot land main branch");
-      }
-      if (context.principalKind === "access_key" && context.accessKeyBranchID && context.accessKeyBranchID !== targetBranchID) {
-        throw new Error("forbidden");
-      }
-      const target = activeBranches.get(targetBranchID);
-      if (!target) {
-        throw new Error("branch not found");
-      }
-      const baseItems = await effectiveItemsForBranch(client, input.fileSpaceID, targetBranchID, source.baseRevision);
-      const targetItems = await effectiveItemsForBranch(client, input.fileSpaceID, targetBranchID);
-      const sourceOverlayItems = (await client.query<FileSpaceItemRow>(`
-        SELECT ${fileSpaceItemColumns}
-        FROM supadrive_file_space_items
-        WHERE file_space_id = $1 AND branch_id = $2 AND deleted_at IS NULL
-      `, [input.fileSpaceID, source.id])).rows.map(fileSpaceItemFromRow);
-      const tombstoneRows = (await client.query<{
-        file_space_id: string;
-        branch_id: string;
-        item_id: string;
-        deleted_at: Date | string;
-        revision: number | string;
-      }>(`
-        SELECT file_space_id, branch_id, item_id, deleted_at, revision
-        FROM supadrive_branch_tombstones
-        WHERE file_space_id = $1 AND branch_id = $2
-      `, [input.fileSpaceID, source.id])).rows;
-      const sourceTombstones = tombstoneRows.map((row) => ({
-        fileSpaceID: row.file_space_id,
-        branchID: row.branch_id,
-        itemID: row.item_id,
-        deletedAt: iso(row.deleted_at),
-        revision: Number(row.revision),
-      }));
-      const sourceEffectiveItems = await effectiveItemsForBranch(client, input.fileSpaceID, source.id);
-
-      const plan = computeLandPlan({
-        baseItems,
-        targetItems,
-        sourceOverlayItems,
-        sourceTombstones,
-        sourceEffectiveItems,
-        caseSensitive,
-        strategy: input.strategy ?? "fail",
-      });
+      const { source, targetBranchID, targetItems, sourceOverlayItems, plan } = await landPlanWith(client, context, input);
       if (plan.conflicts.length > 0) {
         throw new BranchConflictError(plan.conflicts);
       }
@@ -1234,4 +1209,65 @@ export class PostgresFileSpaceItems extends PostgresFileSpaceUploads {
       objectVersionID: item.objectVersionID,
     };
   }
+}
+
+async function landPlanWith(
+  client: Queryable,
+  context: StorageGrantContext,
+  input: { fileSpaceID: string; sourceBranchID: string; targetBranchID?: string; strategy?: "fail" | "source_wins" },
+) {
+  const caseSensitive = Boolean(context.fileSpace.caseSensitive);
+  const activeBranches = await activeBranchesForSpace(client, input.fileSpaceID);
+  const source = activeBranches.get(input.sourceBranchID);
+  if (!source) {
+    throw new Error("branch not found");
+  }
+  const targetBranchID = input.targetBranchID ?? source.parentBranchID;
+  if (!targetBranchID) {
+    throw new Error("cannot land main branch");
+  }
+  if (context.principalKind === "access_key" && context.accessKeyBranchID && context.accessKeyBranchID !== targetBranchID) {
+    throw new Error("forbidden");
+  }
+  const target = activeBranches.get(targetBranchID);
+  if (!target) {
+    throw new Error("branch not found");
+  }
+  const baseItems = await effectiveItemsForBranch(client, input.fileSpaceID, targetBranchID, source.baseRevision);
+  const targetItems = await effectiveItemsForBranch(client, input.fileSpaceID, targetBranchID);
+  const sourceOverlayItems = (await client.query<FileSpaceItemRow>(`
+    SELECT ${fileSpaceItemColumns}
+    FROM supadrive_file_space_items
+    WHERE file_space_id = $1 AND branch_id = $2 AND deleted_at IS NULL
+  `, [input.fileSpaceID, source.id])).rows.map(fileSpaceItemFromRow);
+  const tombstoneRows = (await client.query<{
+    file_space_id: string;
+    branch_id: string;
+    item_id: string;
+    deleted_at: Date | string;
+    revision: number | string;
+  }>(`
+    SELECT file_space_id, branch_id, item_id, deleted_at, revision
+    FROM supadrive_branch_tombstones
+    WHERE file_space_id = $1 AND branch_id = $2
+  `, [input.fileSpaceID, source.id])).rows;
+  const sourceTombstones = tombstoneRows.map((row) => ({
+    fileSpaceID: row.file_space_id,
+    branchID: row.branch_id,
+    itemID: row.item_id,
+    deletedAt: iso(row.deleted_at),
+    revision: Number(row.revision),
+  }));
+  const sourceEffectiveItems = await effectiveItemsForBranch(client, input.fileSpaceID, source.id);
+
+  const plan = computeLandPlan({
+    baseItems,
+    targetItems,
+    sourceOverlayItems,
+    sourceTombstones,
+    sourceEffectiveItems,
+    caseSensitive,
+    strategy: input.strategy ?? "fail",
+  });
+  return { source, targetBranchID, targetItems, sourceOverlayItems, plan };
 }

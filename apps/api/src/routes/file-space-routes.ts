@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 
+import { defaultRegions } from "../config.js";
 import { createFileSpaceSchema, rotateFileSpaceEncryptionKeySchema, scheduleFileSpaceDeletionSchema } from "../contracts/account.js";
 import { thumbnailObjectKey } from "../contracts/thumbnails.js";
 import {
@@ -24,6 +25,7 @@ import {
 import { jsonError } from "./errors.js";
 import { isAccessKeyToken } from "../services/access-key.js";
 import { encryptEnvelope } from "../services/envelope-crypto.js";
+import { isKeyRevokedEvent } from "../services/file-space-events.js";
 import { collectObjectGarbage } from "../services/object-garbage-collector.js";
 import { sessionTokenFromAuthorization } from "../store/account-store.js";
 import { progressiveChunkGeometry } from "../store/file-space-store.js";
@@ -188,6 +190,12 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         return context.text("missing session token", 401);
       }
       const input = createFileSpaceSchema.parse(await context.req.json());
+      const storageClass = input.storageClass ?? "multi-zone";
+      const regions = config.regions ?? defaultRegions;
+      const allowed = storageClass === "high-performance" ? regions.highPerformance : regions.multiZone;
+      if (input.region !== undefined && !allowed.includes(input.region)) {
+        return context.json({ error: "region is not available for storage class", code: "invalid_region", effect: "None" }, 400);
+      }
       let wrappedDek: string | undefined;
       const kmsKeyArn = input.kmsKeyArn ?? (input.encryptionMode === "managed_kms" ? config.kms?.defaultKeyArn : undefined);
       if (input.encryptionMode === "managed_kms") {
@@ -206,6 +214,8 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
         encryptionMode: input.encryptionMode,
         ...(kmsKeyArn ? { kmsKeyArn } : {}),
         ...(wrappedDek ? { wrappedDek } : {}),
+        storageClass,
+        ...(input.region !== undefined ? { region: input.region } : {}),
       });
       return context.json(created);
     } catch (error) {
@@ -637,6 +647,11 @@ export function registerFileSpaceRoutes(app: Hono, ctx: SupadriveRouteContext): 
             const event = await subscription.next(15_000);
             if (!event) {
               if (!stream.aborted) await stream.writeSSE({ event: "heartbeat", data: "{}" });
+              continue;
+            }
+            if (isKeyRevokedEvent(event)) {
+              await stream.writeSSE({ event: "key_revoked", data: JSON.stringify(event) });
+              if (grantContext.accessKeyID && event.keyIDs.includes(grantContext.accessKeyID)) break;
               continue;
             }
             if (event.revision <= lastRevision) continue;

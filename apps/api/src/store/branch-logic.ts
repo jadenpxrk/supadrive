@@ -1,4 +1,4 @@
-import type { BranchConflict, BranchSummary, FileVersionEntry } from "../contracts/branches.js";
+import type { BranchConflict, BranchSummary, FileVersionEntry, LandBranchPreview } from "../contracts/branches.js";
 import type { FileSpaceItem } from "../contracts/files.js";
 import { DEFAULT_BRANCH_ID } from "./file-space-store.js";
 
@@ -245,6 +245,18 @@ export type LandPlan = {
   deletes: Array<{ logicalID: string; targetItem: FileSpaceItem }>;
   replacementsForSourceWins: Map<string, FileSpaceItem>;
 };
+
+export function landPreview(sourceBranchID: string, targetBranchID: string, plan: LandPlan): LandBranchPreview {
+  return {
+    sourceBranchID,
+    targetBranchID,
+    canLand: plan.conflicts.length === 0,
+    conflicts: plan.conflicts,
+    createCount: plan.creates.length,
+    updateCount: plan.updates.length,
+    deleteCount: plan.deletes.length,
+  };
+}
 
 export function computeLandPlan(input: {
   baseItems: FileSpaceItem[];

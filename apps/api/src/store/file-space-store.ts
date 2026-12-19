@@ -1,4 +1,4 @@
-import type { BranchConflict, BranchSummary, FileVersionEntry, LandBranchResult } from "../contracts/branches.js";
+import type { BranchConflict, BranchSummary, FileVersionEntry, LandBranchPreview, LandBranchResult } from "../contracts/branches.js";
 import { maxProgressiveChunkCount, type FileSpaceChange, type FileSpaceItem, type FileSpaceItemChunk, type LegacyControlManifest } from "../contracts/files.js";
 import type { z } from "zod";
 import type { priorityRequestSchema } from "../contracts/files.js";
@@ -212,6 +212,15 @@ export type FileSpaceStore = {
     modifiedAt: string;
     requestFingerprint: string;
   }): Promise<CommittedItemMutation>;
+  linkFileSpaceItem(input: FileSpaceScopeInput & {
+    itemID: string;
+    parentItemID: string | null;
+    name: string;
+    nameKey?: string;
+    idempotencyKey: string;
+    modifiedAt: string;
+    requestFingerprint: string;
+  }): Promise<CommittedItemMutation>;
   deleteFileSpaceItem(input: FileSpaceScopeInput & {
     itemID: string;
     idempotencyKey: string;
@@ -249,6 +258,7 @@ export type FileSpaceStore = {
   createBranch(input: FileSpaceScopeInput & { name: string; fromBranchID?: string }): Promise<BranchSummary>;
   listBranches(input: FileSpaceScopeInput): Promise<BranchSummary[]>;
   deleteBranch(input: FileSpaceScopeInput & { branchID: string }): Promise<void>;
+  previewLandBranch(input: FileSpaceScopeInput & { sourceBranchID: string; targetBranchID?: string }): Promise<LandBranchPreview>;
   landBranch(input: FileSpaceScopeInput & {
     sourceBranchID: string;
     targetBranchID?: string;

@@ -15,6 +15,9 @@ import {
   filesStatQuerySchema,
   filesSymlinkSchema,
   filesEncryptionKeyQuerySchema,
+  filesLinkSchema,
+  filesStatsSchema,
+  filesSyncSchema,
   filesTreeQuerySchema,
   listFileLocksQuerySchema,
   releaseFileLockSchema,
@@ -24,7 +27,8 @@ import {
 import { fileSpaceEventsQuerySchema, type FileSpaceItem } from "../contracts/files.js";
 import { isAccessKeyToken } from "../services/access-key.js";
 import { decryptEnvelope, encryptEnvelope } from "../services/envelope-crypto.js";
-import { joinPrefix, sessionTokenFromAuthorization, type StorageGrantContext } from "../store/account-store.js";
+import { isKeyRevokedEvent } from "../services/file-space-events.js";
+import { accessTokenFromAuthorization, joinPrefix, type StorageGrantContext } from "../store/account-store.js";
 import { DEFAULT_BRANCH_ID, FileSpaceConflictError, itemNameKey } from "../store/file-space-store.js";
 import type { SupadriveRouteContext } from "./app-context.js";
 import { bootstrapFileSpace, fileSpaceScope, mutationFingerprint, resolveFileSpaceDek, resolveStorageCredentials } from "./app-helpers.js";
@@ -111,14 +115,20 @@ export async function resolveFilesTarget(
   requestedBranch?: string,
   explicitScope?: { teamID: string; workspaceID: string; fileSpaceID: string },
 ): Promise<FilesTarget | Response> {
-  const token = sessionTokenFromAuthorization(context.req.header("authorization"));
+  const token = accessTokenFromAuthorization(context.req.header("authorization"));
   if (!token) {
     return context.text("missing session token", 401);
   }
   const currentTime = ctx.now();
-  const headerTeamID = explicitScope?.teamID ?? context.req.header("x-supadrive-team-id") ?? context.req.query("teamID");
-  const headerWorkspaceID = explicitScope?.workspaceID ?? context.req.header("x-supadrive-workspace-id") ?? context.req.query("workspaceID");
-  const headerFileSpaceID = explicitScope?.fileSpaceID ?? context.req.header("x-supadrive-file-space-id") ?? context.req.query("fileSpaceID");
+  let headerTeamID = explicitScope?.teamID ?? context.req.header("x-supadrive-team-id") ?? context.req.query("teamID");
+  const headerWorkspaceID = explicitScope?.workspaceID
+    ?? context.req.header("x-supadrive-workspace-id")
+    ?? context.req.header("x-space-workspace-id")
+    ?? context.req.query("workspaceID");
+  const headerFileSpaceID = explicitScope?.fileSpaceID
+    ?? context.req.header("x-supadrive-file-space-id")
+    ?? context.req.header("x-space-drive-id")
+    ?? context.req.query("fileSpaceID");
 
   let teamID: string;
   let workspaceID: string;
@@ -130,9 +140,13 @@ export async function resolveFilesTarget(
     if (
       (headerTeamID && headerTeamID !== key.teamID)
       || (headerWorkspaceID && headerWorkspaceID !== key.workspaceID)
-      || (headerFileSpaceID && headerFileSpaceID !== key.fileSpaceID)
+      || (headerFileSpaceID && key.fileSpaceID !== null && headerFileSpaceID !== key.fileSpaceID)
     ) {
       throw new Error("forbidden");
+    }
+    const keyFileSpaceID = key.fileSpaceID ?? headerFileSpaceID;
+    if (!keyFileSpaceID) {
+      return context.json({ error: "missing filespace scope", code: "missing_scope", effect: "None" }, 400);
     }
     if (requestedBranch !== undefined && key.branchID !== null && requestedBranch !== key.branchID) {
       throw new Error("forbidden");
@@ -142,11 +156,14 @@ export async function resolveFilesTarget(
     }
     teamID = key.teamID;
     workspaceID = key.workspaceID;
-    fileSpaceID = key.fileSpaceID;
+    fileSpaceID = keyFileSpaceID;
     branchID = requestedBranch ?? key.branchID ?? DEFAULT_BRANCH_ID;
   } else {
+    if (!headerTeamID && headerWorkspaceID) {
+      headerTeamID = (await ctx.store.workspaceByIDRecord(headerWorkspaceID))?.teamID;
+    }
     if (!headerTeamID || !headerWorkspaceID || !headerFileSpaceID) {
-      return context.json({ error: "missing team, workspace, or filespace scope" }, 400);
+      return context.json({ error: "missing team, workspace, or filespace scope", effect: "None" }, 400);
     }
     teamID = headerTeamID;
     workspaceID = headerWorkspaceID;
@@ -165,6 +182,9 @@ export async function resolveFilesTarget(
     branchID,
   };
   const grantContext = await ctx.store.storageGrantContext(scope);
+  if (grantContext.fileSpace.purgeAt) {
+    throw new Error("filespace not found");
+  }
   return {
     scope,
     branchID,
@@ -259,6 +279,7 @@ async function upsertFileItem(
     nameKey?: string;
     objectPrefix: string;
     fingerprintPayload: unknown;
+    createOnly?: boolean;
   },
 ) {
   if (input.segments.length === 0) {
@@ -272,6 +293,9 @@ async function upsertFileItem(
   const name = input.segments[input.segments.length - 1]!;
   const snapshot = await ctx.store.fileSpaceSnapshot({ ...target.scope, branchID: target.branchID });
   const existing = buildChildIndex(snapshot.items, caseSensitive).get(`${parentItemID ?? ""}\0${itemNameKey(name, caseSensitive)}`);
+  if (existing && input.createOnly) {
+    throw new Error("resource already exists");
+  }
   if (existing && existing.kind !== "file") {
     throw new Error("cannot overwrite directory");
   }
@@ -325,6 +349,7 @@ async function commitInlineFile(
     mkdirs: boolean;
     mode?: number;
     nameKey?: string;
+    createOnly?: boolean;
   },
 ): Promise<{ status: "committed"; revision: number; item: FileSpaceItem; created: boolean }> {
   if (target.grantContext.fileSpace.encryptionMode === "client_e2ee") {
@@ -357,6 +382,7 @@ async function commitInlineFile(
     mode: input.mode,
     nameKey: input.nameKey,
     objectPrefix: storage.objectPrefix,
+    createOnly: input.createOnly,
     fingerprintPayload: {
       sizeBytes: input.bytes.byteLength,
       contentType,
@@ -460,6 +486,68 @@ async function encryptedDekVersion(
     ...(requested === undefined ? {} : { dekVersion: requested }),
   });
   return key.dekVersion;
+}
+
+export function withLinkCount(item: FileSpaceItem, items: FileSpaceItem[]): FileSpaceItem {
+  if (!item.inodeID) return item;
+  return { ...item, nlink: items.filter((candidate) => candidate.inodeID === item.inodeID && !candidate.deletedAt).length };
+}
+
+export function parseByteRange(header: string | undefined, total: number): { start: number; end: number } | "unsatisfiable" | null {
+  if (header === undefined) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (match[1] === "" && match[2] === "")) return null;
+  if (match[1] === "") {
+    const count = Number(match[2]);
+    if (count === 0 || total === 0) return "unsatisfiable";
+    return { start: Math.max(0, total - count), end: total - 1 };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === "" ? total - 1 : Number(match[2]);
+  if (total === 0 || start >= total || start > end) return "unsatisfiable";
+  return { start, end: Math.min(end, total - 1) };
+}
+
+async function loadFileBytes(ctx: SupadriveRouteContext, target: FilesTarget, item: FileSpaceItem): Promise<Uint8Array> {
+  if (item.kind !== "file" || !item.objectKey) {
+    throw new Error("item is not a file");
+  }
+  const storage = target.grantContext.appConfig;
+  if (!storage.bucket || !storage.region) {
+    throw new Error("storage grant issuer is not configured");
+  }
+  const credentials = await resolveStorageCredentials(ctx, target.grantContext);
+  const rawBytes = await ctx.fileSpaceObjectStore.getObject({
+    bucket: item.bucket ?? storage.bucket,
+    region: item.region ?? storage.region,
+    endpointURL: item.endpoint ?? storage.endpointURL,
+    objectKey: item.objectKey,
+    versionID: item.objectVersionID,
+    ...(credentials ? { credentials } : {}),
+  });
+  if (rawBytes === null) {
+    throw new Error("item not found");
+  }
+  const isSlab = item.slabOffset !== undefined && item.slabLength !== undefined;
+  let payload = rawBytes;
+  if (isSlab) {
+    const end = item.slabOffset! + item.slabLength!;
+    if (end > rawBytes.byteLength) {
+      throw new Error("slab range out of bounds");
+    }
+    payload = rawBytes.subarray(item.slabOffset!, end);
+  }
+  if (target.grantContext.fileSpace.encryptionMode !== "managed_kms" || !item.encrypted) {
+    return new Uint8Array(payload);
+  }
+  const key = await resolveFileSpaceDek(ctx.store, ctx.keyWrapper, target.scope, item.dekVersion ?? 1);
+  if (!key) {
+    throw new Error("data encryption key is unavailable");
+  }
+  const aad = isSlab
+    ? `${target.scope.fileSpaceID}:${item.objectKey}:${item.slabOffset}`
+    : `${target.scope.fileSpaceID}:${item.objectKey}`;
+  return new Uint8Array(decryptEnvelope(key.dek, Buffer.from(payload), aad));
 }
 
 async function performMkdir(
@@ -800,6 +888,11 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
               if (!stream.aborted) await stream.writeSSE({ event: "heartbeat", data: "{}" });
               continue;
             }
+            if (isKeyRevokedEvent(event)) {
+              await stream.writeSSE({ event: "key_revoked", data: JSON.stringify(event) });
+              if (resolved.grantContext.accessKeyID && event.keyIDs.includes(resolved.grantContext.accessKeyID)) break;
+              continue;
+            }
             if (event.revision <= lastRevision) continue;
             if (event.branchID && event.branchID !== resolved.branchID) continue;
             await writeRevision(event.revision, event.branchID ?? resolved.branchID, event.emittedAt);
@@ -872,11 +965,14 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
         limit: query.limit,
       });
+      const linkedItems = page.items.some((item) => item.inodeID)
+        ? (await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID })).items
+        : [];
       return context.json({
         revision: page.revision,
         branchID: resolved.branchID,
         path: formatSpacePath(segments),
-        items: page.items,
+        items: page.items.map((item) => withLinkCount(item, linkedItems)),
         nextCursor: page.nextCursor,
       });
     } catch (error) {
@@ -908,7 +1004,7 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         revision: snapshot.revision,
         branchID: resolved.branchID,
         path: formatSpacePath(segments),
-        item,
+        item: withLinkCount(item, snapshot.items),
       });
     } catch (error) {
       return jsonError(context, error);
@@ -937,44 +1033,26 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const credentials = await resolveStorageCredentials(ctx, resolved.grantContext);
       const isSlab = item.slabOffset !== undefined && item.slabLength !== undefined;
       const shouldDecrypt = resolved.grantContext.fileSpace.encryptionMode === "managed_kms" && Boolean(item.encrypted);
-      if (query.redirect !== "false" && (shouldDecrypt || isSlab)) {
-        const rawBytes = await fileSpaceObjectStore.getObject({
-          bucket: item.bucket ?? storage.bucket,
-          region: item.region ?? storage.region,
-          endpointURL: item.endpoint ?? storage.endpointURL,
-          objectKey: item.objectKey,
-          versionID: item.objectVersionID,
-          ...(credentials ? { credentials } : {}),
-        });
-        if (rawBytes === null) {
-          throw new Error("item not found");
+      const rangeHeader = context.req.header("range");
+      context.header("Accept-Ranges", "bytes");
+      if (query.redirect !== "false" && (shouldDecrypt || isSlab || rangeHeader !== undefined)) {
+        const body = await loadFileBytes(ctx, resolved, item);
+        const contentType = item.contentType ?? "application/octet-stream";
+        const range = parseByteRange(rangeHeader, body.byteLength);
+        if (range === "unsatisfiable") {
+          return new Response(null, {
+            status: 416,
+            headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes */${body.byteLength}` },
+          });
         }
-        let payload = rawBytes;
-        if (isSlab) {
-          const end = item.slabOffset! + item.slabLength!;
-          if (end > rawBytes.byteLength) {
-            throw new Error("slab range out of bounds");
-          }
-          payload = rawBytes.subarray(item.slabOffset!, end);
-        }
-        let body: Uint8Array;
-        if (shouldDecrypt) {
-          const key = await resolveFileSpaceDek(store, ctx.keyWrapper, resolved.scope, item.dekVersion ?? 1);
-          if (!key) {
-            throw new Error("data encryption key is unavailable");
-          }
-          const aad = isSlab
-            ? `${resolved.scope.fileSpaceID}:${item.objectKey}:${item.slabOffset}`
-            : `${resolved.scope.fileSpaceID}:${item.objectKey}`;
-          body = new Uint8Array(decryptEnvelope(key.dek, Buffer.from(payload), aad));
-        } else {
-          body = new Uint8Array(payload);
-        }
-        return new Response(body, {
-          status: 200,
+        const slice = range ? body.subarray(range.start, range.end + 1) : body;
+        return new Response(slice, {
+          status: range ? 206 : 200,
           headers: {
-            "Content-Type": item.contentType ?? "application/octet-stream",
-            "Content-Length": String(body.byteLength),
+            "Accept-Ranges": "bytes",
+            "Content-Type": contentType,
+            "Content-Length": String(slice.byteLength),
+            ...(range ? { "Content-Range": `bytes ${range.start}-${range.end}/${body.byteLength}` } : {}),
           },
         });
       }
@@ -1017,19 +1095,114 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       }
       const credentials = await resolveStorageCredentials(ctx, resolved.grantContext);
       await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, credentials);
-      const bytes = new Uint8Array(await context.req.arrayBuffer());
+      let bytes = new Uint8Array(await context.req.arrayBuffer());
+      let contentType = sanitizeContentType(context.req.header("content-type"));
+      if (query.offset !== undefined) {
+        const { item } = await resolvePathItem(ctx, resolved, query.path);
+        const existing = await loadFileBytes(ctx, resolved, item);
+        const patched = new Uint8Array(Math.max(existing.byteLength, query.offset + bytes.byteLength));
+        patched.set(existing);
+        patched.set(bytes, query.offset);
+        bytes = patched;
+        contentType = item.contentType ?? contentType;
+      }
       const result = await commitInlineFile(ctx, resolved, {
         segments: parseSpacePath(query.path),
         bytes,
-        contentType: sanitizeContentType(context.req.header("content-type")),
+        contentType,
         mkdirs: query.mkdirs === "true",
         mode: query.mode,
+        createOnly: query.overwrite === "false" && query.offset === undefined,
       });
       await notifyCommittedRevision(resolved.scope, result.revision, resolved.deviceID);
       return context.json(
         { status: result.status, revision: result.revision, item: result.item },
         result.created ? 201 : 200,
       );
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/files/stats", async (context) => {
+    try {
+      const input = filesStatsSchema.parse(await context.req.json());
+      const resolved = await resolveFilesTarget(context, ctx, "read", input.branch);
+      if (resolved instanceof Response) return resolved;
+      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
+      const caseSensitive = Boolean(resolved.grantContext.fileSpace.caseSensitive);
+      const index = buildChildIndex(snapshot.items, caseSensitive);
+      const results = input.paths.map((path) => {
+        let segments: string[];
+        try {
+          segments = parseSpacePath(path);
+        } catch {
+          return { path, status: 404 as const, error: "invalid path" };
+        }
+        if (segments.length === 0) {
+          return { path, status: 200 as const, item: syntheticRootItem(resolved) };
+        }
+        const item = resolvePathFromIndex(index, segments, caseSensitive);
+        return item
+          ? { path, status: 200 as const, item: withLinkCount(item, snapshot.items) }
+          : { path, status: 404 as const, error: "resource not found" };
+      });
+      return context.json({ revision: snapshot.revision, branchID: resolved.branchID, results });
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/files/sync", async (context) => {
+    try {
+      const body = await context.req.json().catch(() => ({})) as Record<string, unknown>;
+      const input = filesSyncSchema.parse({ ...body, ...(context.req.query("branch") ? { branch: context.req.query("branch") } : {}) });
+      const resolved = await resolveFilesTarget(context, ctx, "write", input.branch);
+      if (resolved instanceof Response) return resolved;
+      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
+      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
+      return context.json({ synced: true, revision: snapshot.revision, branchID: resolved.branchID, syncedAt: now().toISOString() });
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  });
+
+  app.post("/v1/files/link", async (context) => {
+    try {
+      const input = filesLinkSchema.parse(await context.req.json());
+      const resolved = await resolveFilesTarget(context, ctx, "write", input.branch);
+      if (resolved instanceof Response) return resolved;
+      await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
+      const targetSegments = parseSpacePath(input.targetPath);
+      const linkSegments = parseSpacePath(input.linkPath);
+      if (targetSegments.length === 0 || linkSegments.length === 0) throw new Error("invalid path");
+      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
+      const caseSensitive = Boolean(resolved.grantContext.fileSpace.caseSensitive);
+      const index = buildChildIndex(snapshot.items, caseSensitive);
+      const source = resolvePathFromIndex(index, targetSegments, caseSensitive);
+      if (!source) throw new Error("item not found");
+      if (source.kind !== "file") throw new Error("item is not a file");
+      const parentSegments = linkSegments.slice(0, -1);
+      const parent = parentSegments.length === 0 ? null : resolvePathFromIndex(index, parentSegments, caseSensitive);
+      if (parentSegments.length > 0 && (!parent || parent.kind !== "folder")) throw new Error("parent folder not found");
+      const name = linkSegments[linkSegments.length - 1]!;
+      if (index.has(`${parent?.id ?? ""}\0${itemNameKey(name, caseSensitive)}`)) throw new Error("resource already exists");
+      const committed = await store.linkFileSpaceItem({
+        ...resolved.scope,
+        branchID: resolved.branchID,
+        itemID: source.id,
+        parentItemID: parent?.id ?? null,
+        name,
+        idempotencyKey: `files-api-link-${randomUUID()}`,
+        modifiedAt: now().toISOString(),
+        requestFingerprint: mutationFingerprint("link-item", resolved.deviceID, source.id, {
+          parentItemID: parent?.id ?? null,
+          name,
+        }),
+      });
+      const after = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
+      await notifyCommittedRevision(resolved.scope, committed.revision, resolved.deviceID);
+      return context.json({ status: "committed", revision: committed.revision, item: withLinkCount(committed.item, after.items) }, 201);
     } catch (error) {
       return jsonError(context, error);
     }

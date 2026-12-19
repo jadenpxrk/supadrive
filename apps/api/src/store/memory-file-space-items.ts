@@ -1,15 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import type { FileSpaceAccess } from "../contracts/account.js";
-import { type ResolvedFileSpaceItemLink, type StorageDefaults } from "./account-store.js";
+import { type ResolvedFileSpaceItemLink, type StorageDefaults, type StorageGrantContext } from "./account-store.js";
 import { accessSatisfies, canManageTeam } from "./workspace-membership.js";
 import type { FileSpaceItem, LegacyControlManifest } from "../contracts/files.js";
-import type { BranchSummary, FileVersionEntry, LandBranchResult } from "../contracts/branches.js";
+import type { BranchSummary, FileVersionEntry, LandBranchPreview, LandBranchResult } from "../contracts/branches.js";
 import { branchSlugSchema } from "../contracts/branches.js";
 import {
   branchAncestorChain,
   collectItemObjectKeys,
   computeLandPlan,
+  landPreview,
   isItemNeededByActiveChildBranches,
   itemFromVersion,
 } from "./branch-logic.js";
@@ -177,6 +178,20 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
         this.requireWriteForContext(context, input.fileSpaceID, input.targetParentItemID);
       }
       return itemMutations.renameFileSpaceItem(this.itemMutationHost(input.fileSpaceID, input.teamID, input.now), { ...input, ...(branchID ? { branchID } : {}) });
+    });
+  }
+
+  async linkFileSpaceItem(input: FileSpaceScopeInput & {
+    itemID: string; parentItemID: string | null; name: string; nameKey?: string;
+    idempotencyKey: string; modifiedAt: string; requestFingerprint: string;
+  }): Promise<CommittedItemMutation> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    this.requireBranchForContext(context, input.branchID);
+    const branchID = input.branchID ?? context.accessKeyBranchID;
+    return this.runItemMutation(() => {
+      this.requireWriteForContext(context, input.fileSpaceID, input.itemID);
+      this.requireWriteForContext(context, input.fileSpaceID, input.parentItemID);
+      return itemMutations.linkFileSpaceItem(this.itemMutationHost(input.fileSpaceID, input.teamID, input.now), { ...input, ...(branchID ? { branchID } : {}) });
     });
   }
 
@@ -540,6 +555,56 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
     });
   }
 
+  private landPlanFor(
+    context: StorageGrantContext,
+    input: { fileSpaceID: string; sourceBranchID: string; targetBranchID?: string; strategy?: "fail" | "source_wins" },
+  ) {
+    const activeBranches = this.activeBranchesForSpace(input.fileSpaceID);
+    const source = activeBranches.get(input.sourceBranchID);
+    if (!source) {
+      throw new Error("branch not found");
+    }
+    const targetBranchID = input.targetBranchID ?? source.parentBranchID;
+    if (!targetBranchID) {
+      throw new Error("cannot land main branch");
+    }
+    if (context.principalKind === "access_key" && context.accessKeyBranchID && context.accessKeyBranchID !== targetBranchID) {
+      throw new Error("forbidden");
+    }
+    const target = activeBranches.get(targetBranchID);
+    if (!target) {
+      throw new Error("branch not found");
+    }
+    const caseSensitive = Boolean(this.state.fileSpaces.get(input.fileSpaceID)?.caseSensitive);
+    const baseItems = this.effectiveItemsForBranch(input.fileSpaceID, targetBranchID, source.baseRevision);
+    const targetItems = this.effectiveItemsForBranch(input.fileSpaceID, targetBranchID);
+    const sourceOverlayItems = [...this.fileSpaceItems.values()].filter(
+      (item) => item.fileSpaceID === input.fileSpaceID && item.branchID === source.id && !item.deletedAt,
+    );
+    const sourceTombstones = [...this.branchTombstones.values()].filter(
+      (t) => t.fileSpaceID === input.fileSpaceID && t.branchID === source.id,
+    );
+    const sourceEffectiveItems = this.effectiveItemsForBranch(input.fileSpaceID, source.id);
+
+    const plan = computeLandPlan({
+      baseItems,
+      targetItems,
+      sourceOverlayItems,
+      sourceTombstones,
+      sourceEffectiveItems,
+      caseSensitive,
+      strategy: input.strategy ?? "fail",
+    });
+    return { source, targetBranchID, targetItems, sourceOverlayItems, plan };
+  }
+
+  async previewLandBranch(input: FileSpaceScopeInput & { sourceBranchID: string; targetBranchID?: string }): Promise<LandBranchPreview> {
+    const context = await this.storageGrantContext({ ...input, minAccess: "read" });
+    await this.waitForItemMutations();
+    const { source, targetBranchID, plan } = this.landPlanFor(context, input);
+    return landPreview(source.id, targetBranchID, plan);
+  }
+
   async landBranch(input: FileSpaceScopeInput & {
     sourceBranchID: string;
     targetBranchID?: string;
@@ -547,42 +612,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
   }): Promise<LandBranchResult> {
     const context = await this.storageGrantContext({ ...input, minAccess: "write" });
     return this.runItemMutation(async () => {
-      const activeBranches = this.activeBranchesForSpace(input.fileSpaceID);
-      const source = activeBranches.get(input.sourceBranchID);
-      if (!source) {
-        throw new Error("branch not found");
-      }
-      const targetBranchID = input.targetBranchID ?? source.parentBranchID;
-      if (!targetBranchID) {
-        throw new Error("cannot land main branch");
-      }
-      if (context.principalKind === "access_key" && context.accessKeyBranchID && context.accessKeyBranchID !== targetBranchID) {
-        throw new Error("forbidden");
-      }
-      const target = activeBranches.get(targetBranchID);
-      if (!target) {
-        throw new Error("branch not found");
-      }
-      const caseSensitive = Boolean(this.state.fileSpaces.get(input.fileSpaceID)?.caseSensitive);
-      const baseItems = this.effectiveItemsForBranch(input.fileSpaceID, targetBranchID, source.baseRevision);
-      const targetItems = this.effectiveItemsForBranch(input.fileSpaceID, targetBranchID);
-      const sourceOverlayItems = [...this.fileSpaceItems.values()].filter(
-        (item) => item.fileSpaceID === input.fileSpaceID && item.branchID === source.id && !item.deletedAt,
-      );
-      const sourceTombstones = [...this.branchTombstones.values()].filter(
-        (t) => t.fileSpaceID === input.fileSpaceID && t.branchID === source.id,
-      );
-      const sourceEffectiveItems = this.effectiveItemsForBranch(input.fileSpaceID, source.id);
-
-      const plan = computeLandPlan({
-        baseItems,
-        targetItems,
-        sourceOverlayItems,
-        sourceTombstones,
-        sourceEffectiveItems,
-        caseSensitive,
-        strategy: input.strategy ?? "fail",
-      });
+      const { source, targetBranchID, targetItems, sourceOverlayItems, plan } = this.landPlanFor(context, input);
       if (plan.conflicts.length > 0) {
         throw new BranchConflictError(plan.conflicts);
       }

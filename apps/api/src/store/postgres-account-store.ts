@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 
 import type { AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
+import type { E2eeDeviceRecord, E2eeDeviceStatus, E2eeOwnerState } from "../contracts/e2ee.js";
 import type {
   CreateFileSpaceResponse,
   CreateTeamResponse,
   EncryptionMode,
+  FileSpace,
   FileSpaceAccess,
+  StorageClass,
+  Workspace,
   GrantedFileSpaceAccess,
   LoginResponse,
   TeamDirectory,
@@ -25,6 +29,7 @@ import {
   type FileSpaceAuthScope,
   type FileSpaceEncryptionRecord,
   type LoginCode,
+  type NewAccessKeyRecord,
   type RotatedFileSpaceEncryptionKey,
   type SessionRecord,
   type StorageDefaults,
@@ -287,12 +292,23 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
     encryptionMode?: EncryptionMode;
     kmsKeyArn?: string;
     wrappedDek?: string;
+    storageClass?: StorageClass;
+    region?: string;
   }): Promise<CreateFileSpaceResponse> {
-    const session = await this.requireSession({ token: input.token, now: input.now });
-    if (!await this.isTeamMember(input.teamID, session.userID)) {
+    let userID: string;
+    if (isAccessKeyToken(input.token)) {
+      const key = await this.resolveAccessKey(input);
+      if (!key.isAdmin || key.fileSpaceID !== null || key.teamID !== input.teamID || key.workspaceID !== input.workspaceID) {
+        throw new Error("forbidden");
+      }
+      userID = key.createdBy;
+    } else {
+      userID = (await this.requireSession({ token: input.token, now: input.now })).userID;
+    }
+    if (!await this.isTeamMember(input.teamID, userID)) {
       throw new Error("team not found");
     }
-    const user = await this.userByID(session.userID);
+    const user = await this.userByID(userID);
     const team = await this.teamByID(input.teamID);
     const workspace = await this.workspaceByID(input.workspaceID);
     if (!user || !team || !workspace || workspace.teamID !== team.id) {
@@ -313,14 +329,15 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
       : fileSpaceFromRow((await this.database.query<FileSpaceRow>(`
         INSERT INTO supadrive_file_spaces (
           id, team_id, workspace_id, name, created_by, created_at, case_sensitive,
-          encryption_mode, kms_key_arn, wrapped_dek, dek_version
+          encryption_mode, kms_key_arn, wrapped_dek, dek_version, storage_class, region
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12)
         RETURNING ${fileSpaceColumns}
       `, [
         prefixedID("filespace"), team.id, workspace.id, input.name, user.id, new Date().toISOString(),
         input.caseSensitive ?? false, encryptionMode, input.kmsKeyArn ?? null,
         encryptionMode === "managed_kms" ? (input.wrappedDek ?? null) : null,
+        input.storageClass ?? "multi-zone", input.region ?? null,
       ])).rows[0]);
 
     await this.database.query(`
@@ -390,15 +407,22 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
     now: Date;
     storage: StorageDefaults;
     confirmationPhrase: string;
-    code: string;
+    code?: string;
   }): Promise<{ purgeAt: string }> {
     if (input.confirmationPhrase !== fileSpaceDeletionPhrase) {
       throw new Error("Type delete space to confirm.");
     }
     const context = await this.storageGrantContext({ ...input, minAccess: "write" });
-    const codeUser = await this.consumeLoginCode({ email: context.user.email, code: input.code, now: input.now });
-    if (codeUser.id !== context.user.id) {
-      throw new Error("invalid sign-in code");
+    if (context.principalKind === "access_key") {
+      const key = await this.resolveAccessKey(input);
+      if (!key.isAdmin || key.fileSpaceID !== null) {
+        throw new Error("forbidden");
+      }
+    } else {
+      const codeUser = await this.consumeLoginCode({ email: context.user.email, code: input.code ?? "", now: input.now });
+      if (codeUser.id !== context.user.id) {
+        throw new Error("invalid sign-in code");
+      }
     }
     const purgeAt = new Date(input.now.getTime() + fileSpaceDeletionDelayDays * 24 * 60 * 60 * 1000).toISOString();
     const updated = await this.database.query<{ id: string }>(`
@@ -843,28 +867,20 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
     if (!await this.canAccessFileSpace(session.userID, fileSpace.id, "write")) {
       throw new Error("forbidden");
     }
-    const { secret, keyPrefix, keyHash } = generateAccessKeySecret();
-    const row = (await this.database.query<AccessKeyRow>(`
-      INSERT INTO supadrive_access_keys (
-        id, team_id, workspace_id, file_space_id, branch_id, name, key_prefix, key_hash,
-        access, created_by, created_at, expires_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-      RETURNING ${accessKeyColumns}
-    `, [
-      prefixedID("key"),
-      input.teamID,
-      input.workspaceID,
-      input.fileSpaceID,
-      input.branchID ?? null,
-      input.name,
-      keyPrefix,
-      keyHash,
-      input.access,
-      session.userID,
-      input.now.toISOString(),
-      input.expiresAt,
-    ])).rows[0];
-    return { ...accessKeyFromRow(row), secret };
+    return this.insertAccessKey({
+      teamID: input.teamID,
+      workspaceID: input.workspaceID,
+      fileSpaceID: input.fileSpaceID,
+      branchID: input.branchID ?? null,
+      name: input.name,
+      access: input.access,
+      isAdmin: false,
+      ownerType: "user",
+      parentKeyID: null,
+      createdBy: session.userID,
+      expiresAt: input.expiresAt,
+      now: input.now,
+    });
   }
 
   async listAccessKeys(input: {
@@ -896,6 +912,199 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
       ORDER BY created_at DESC, id ASC
     `, [input.teamID, input.workspaceID, input.fileSpaceID])).rows;
     return rows.map(accessKeyFromRow);
+  }
+
+  async insertAccessKey(input: NewAccessKeyRecord): Promise<CreatedAccessKey> {
+    const { secret, keyPrefix, keyHash } = generateAccessKeySecret();
+    const row = (await this.database.query<AccessKeyRow>(`
+      INSERT INTO supadrive_access_keys (
+        id, team_id, workspace_id, file_space_id, branch_id, name, key_prefix, key_hash,
+        access, is_admin, owner_type, parent_key_id, created_by, created_at, expires_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+      RETURNING ${accessKeyColumns}
+    `, [
+      prefixedID("key"),
+      input.teamID,
+      input.workspaceID,
+      input.fileSpaceID,
+      input.branchID,
+      input.name,
+      keyPrefix,
+      keyHash,
+      input.isAdmin ? "write" : input.access,
+      input.isAdmin,
+      input.ownerType,
+      input.parentKeyID,
+      input.createdBy,
+      input.now.toISOString(),
+      input.expiresAt,
+    ])).rows[0]!;
+    return { ...accessKeyFromRow(row), secret };
+  }
+
+  async accessKeyByID(keyID: string): Promise<AccessKeySummary | null> {
+    const row = (await this.database.query<AccessKeyRow>(`
+      SELECT ${accessKeyColumns} FROM supadrive_access_keys WHERE id = $1
+    `, [keyID])).rows[0];
+    return row ? accessKeyFromRow(row) : null;
+  }
+
+  async listAccessKeyRecords(filter: { teamID?: string; workspaceID?: string; createdBy?: string }): Promise<AccessKeySummary[]> {
+    const rows = (await this.database.query<AccessKeyRow>(`
+      SELECT ${accessKeyColumns}
+      FROM supadrive_access_keys
+      WHERE ($1::text IS NULL OR team_id = $1)
+        AND ($2::text IS NULL OR workspace_id = $2)
+        AND ($3::text IS NULL OR created_by = $3)
+      ORDER BY created_at DESC, id ASC
+    `, [filter.teamID ?? null, filter.workspaceID ?? null, filter.createdBy ?? null])).rows;
+    return rows.map(accessKeyFromRow);
+  }
+
+  async revokeAccessKeyIDs(input: { keyIDs: string[]; now: Date }): Promise<void> {
+    await this.database.transaction(async (client) => {
+      for (const keyID of input.keyIDs) {
+        await client.query(`
+          UPDATE supadrive_access_keys SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL
+        `, [keyID, input.now.toISOString()]);
+      }
+    });
+  }
+
+  async sessionUserID(input: { token: string; now: Date }): Promise<string> {
+    if (isAccessKeyToken(input.token)) throw new Error("forbidden");
+    return (await this.requireSession(input)).userID;
+  }
+
+  async memberRole(input: { teamID: string; userID: string }): Promise<TeamRole | null> {
+    return await this.teamRole(input.teamID, input.userID);
+  }
+
+  async workspaceByIDRecord(workspaceID: string): Promise<Workspace | null> {
+    return await this.workspaceByID(workspaceID);
+  }
+
+  async workspaceFileSpaces(workspaceID: string): Promise<FileSpace[]> {
+    const rows = (await this.database.query<FileSpaceRow>(`
+      SELECT ${fileSpaceColumns}
+      FROM supadrive_file_spaces
+      WHERE workspace_id = $1
+      ORDER BY created_at ASC, id ASC
+    `, [workspaceID])).rows;
+    return rows.map(fileSpaceFromRow).filter((fileSpace) => !fileSpace.purgeAt);
+  }
+
+  async e2eeOwnerState(fileSpaceID: string): Promise<E2eeOwnerState> {
+    return await e2eeOwnerStateWith(this.database, fileSpaceID);
+  }
+
+  async setE2eeOwner(input: { fileSpaceID: string; ownerFingerprint: string; signingPublicKey: string }): Promise<E2eeOwnerState> {
+    await this.database.query(`
+      UPDATE supadrive_file_spaces SET e2ee_owner_fingerprint = $2, e2ee_signing_public_key = $3 WHERE id = $1
+    `, [input.fileSpaceID, input.ownerFingerprint, input.signingPublicKey]);
+    return await this.e2eeOwnerState(input.fileSpaceID);
+  }
+
+  async rotateE2eeSigning(input: {
+    fileSpaceID: string;
+    signingPublicKey: string;
+    rewrappedGrants: Array<{ deviceFingerprint: string; wrappedDriveKey: string }>;
+    now: Date;
+  }): Promise<E2eeOwnerState> {
+    return await this.database.transaction(async (client) => {
+      await client.query(`
+        UPDATE supadrive_file_spaces
+        SET e2ee_signing_public_key = $2, e2ee_signing_generation = e2ee_signing_generation + 1
+        WHERE id = $1
+      `, [input.fileSpaceID, input.signingPublicKey]);
+      const state = await e2eeOwnerStateWith(client, input.fileSpaceID);
+      for (const grant of input.rewrappedGrants) {
+        await client.query(`
+          UPDATE supadrive_e2ee_devices
+          SET wrapped_drive_key = $3, signing_generation = $4, updated_at = $5
+          WHERE file_space_id = $1 AND device_fingerprint = $2 AND status = 'granted'
+        `, [input.fileSpaceID, grant.deviceFingerprint, grant.wrappedDriveKey, state.signingGeneration, input.now.toISOString()]);
+      }
+      return state;
+    });
+  }
+
+  async upsertE2eeDeviceRequest(input: {
+    fileSpaceID: string;
+    deviceFingerprint: string;
+    publicKeyBase64: string;
+    access: GrantedFileSpaceAccess;
+    requestedBy: string;
+    now: Date;
+  }): Promise<E2eeDeviceRecord> {
+    const row = (await this.database.query<E2eeDeviceRow>(`
+      INSERT INTO supadrive_e2ee_devices (
+        file_space_id, device_fingerprint, public_key_base64, wrapped_drive_key, status, access,
+        requested_by, granted_by, created_at, updated_at
+      ) VALUES ($1, $2, $3, NULL, 'pending', $4, $5, NULL, $6, $6)
+      ON CONFLICT (file_space_id, device_fingerprint) DO UPDATE SET
+        public_key_base64 = EXCLUDED.public_key_base64,
+        wrapped_drive_key = NULL,
+        status = 'pending',
+        access = EXCLUDED.access,
+        requested_by = EXCLUDED.requested_by,
+        granted_by = NULL,
+        updated_at = EXCLUDED.updated_at
+      RETURNING ${e2eeDeviceColumns}
+    `, [input.fileSpaceID, input.deviceFingerprint, input.publicKeyBase64, input.access, input.requestedBy, input.now.toISOString()])).rows[0]!;
+    return e2eeDeviceFromRow(row);
+  }
+
+  async e2eeDevices(input: { fileSpaceID: string; status?: E2eeDeviceStatus }): Promise<E2eeDeviceRecord[]> {
+    const rows = (await this.database.query<E2eeDeviceRow>(`
+      SELECT ${e2eeDeviceColumns}
+      FROM supadrive_e2ee_devices
+      WHERE file_space_id = $1 AND ($2::text IS NULL OR status = $2)
+      ORDER BY created_at ASC, device_fingerprint ASC
+    `, [input.fileSpaceID, input.status ?? null])).rows;
+    return rows.map(e2eeDeviceFromRow);
+  }
+
+  async e2eeDevice(input: { fileSpaceID: string; deviceFingerprint: string }): Promise<E2eeDeviceRecord | null> {
+    const row = (await this.database.query<E2eeDeviceRow>(`
+      SELECT ${e2eeDeviceColumns}
+      FROM supadrive_e2ee_devices
+      WHERE file_space_id = $1 AND device_fingerprint = $2
+    `, [input.fileSpaceID, input.deviceFingerprint])).rows[0];
+    return row ? e2eeDeviceFromRow(row) : null;
+  }
+
+  async updateE2eeDevice(input: {
+    fileSpaceID: string;
+    deviceFingerprint: string;
+    status: E2eeDeviceStatus;
+    wrappedDriveKey: string | null;
+    access?: GrantedFileSpaceAccess;
+    grantedBy?: string;
+    now: Date;
+  }): Promise<E2eeDeviceRecord | null> {
+    const owner = await this.e2eeOwnerState(input.fileSpaceID);
+    const row = (await this.database.query<E2eeDeviceRow>(`
+      UPDATE supadrive_e2ee_devices
+      SET status = $3,
+        wrapped_drive_key = $4,
+        access = COALESCE($5, access),
+        granted_by = COALESCE($6, granted_by),
+        signing_generation = CASE WHEN $3 = 'granted' THEN $7 ELSE signing_generation END,
+        updated_at = $8
+      WHERE file_space_id = $1 AND device_fingerprint = $2
+      RETURNING ${e2eeDeviceColumns}
+    `, [
+      input.fileSpaceID,
+      input.deviceFingerprint,
+      input.status,
+      input.wrappedDriveKey,
+      input.access ?? null,
+      input.grantedBy ?? null,
+      owner.signingGeneration,
+      input.now.toISOString(),
+    ])).rows[0];
+    return row ? e2eeDeviceFromRow(row) : null;
   }
 
   async revokeAccessKey(input: {
@@ -1183,4 +1392,55 @@ export class PostgresAccountStore extends PostgresFileSpaceItems implements Acco
 
 function advisoryLockKey(value: string): number {
   return createHash("sha256").update(value, "utf8").digest().readInt32BE(0);
+}
+
+type E2eeDeviceRow = {
+  file_space_id: string;
+  device_fingerprint: string;
+  public_key_base64: string;
+  wrapped_drive_key: string | null;
+  status: E2eeDeviceStatus;
+  access: "read" | "write";
+  signing_generation: number | string;
+  requested_by: string | null;
+  granted_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+};
+
+const e2eeDeviceColumns = `file_space_id, device_fingerprint, public_key_base64, wrapped_drive_key, status, access,
+  signing_generation, requested_by, granted_by, created_at, updated_at`;
+
+function e2eeDeviceFromRow(row: E2eeDeviceRow): E2eeDeviceRecord {
+  return {
+    fileSpaceID: row.file_space_id,
+    deviceFingerprint: row.device_fingerprint,
+    publicKeyBase64: row.public_key_base64,
+    wrappedDriveKey: row.wrapped_drive_key,
+    status: row.status,
+    access: row.access,
+    signingGeneration: Number(row.signing_generation),
+    requestedBy: row.requested_by,
+    grantedBy: row.granted_by,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+async function e2eeOwnerStateWith(client: Queryable, fileSpaceID: string): Promise<E2eeOwnerState> {
+  const row = (await client.query<{
+    e2ee_owner_fingerprint: string | null;
+    e2ee_signing_public_key: string | null;
+    e2ee_signing_generation: number | string;
+  }>(`
+    SELECT e2ee_owner_fingerprint, e2ee_signing_public_key, e2ee_signing_generation
+    FROM supadrive_file_spaces WHERE id = $1
+  `, [fileSpaceID])).rows[0];
+  if (!row) throw new Error("filespace not found");
+  return {
+    fileSpaceID,
+    ownerFingerprint: row.e2ee_owner_fingerprint,
+    signingPublicKey: row.e2ee_signing_public_key,
+    signingGeneration: Number(row.e2ee_signing_generation),
+  };
 }

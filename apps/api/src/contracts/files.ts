@@ -204,6 +204,8 @@ export const fileSpaceItemSchema = z.object({
   objectVersionID: z.string().min(1).optional(),
   contentSha256: z.string().min(1).optional(),
   originItemID: idSchema.nullable().optional(),
+  inodeID: idSchema.optional(),
+  nlink: z.number().int().positive().optional(),
   encrypted: z.boolean().optional(),
   encryptionIV: z.string().min(1).optional(),
   dekVersion: z.number().int().positive().optional(),
@@ -268,5 +270,12 @@ export type RestoreFileSpaceItem = z.infer<typeof restoreFileSpaceItemSchema>;
 export type FileSpaceItem = z.infer<typeof fileSpaceItemSchema>;
 export type FileSpaceChange = z.infer<typeof fileSpaceChangeSchema>;
 export type FileSpaceRevisionEvent = z.infer<typeof fileSpaceRevisionEventSchema>;
+export type FileSpaceKeyRevokedEvent = {
+  type: "key_revoked";
+  fileSpaceID: string;
+  keyIDs: string[];
+  emittedAt: string;
+};
+export type FileSpaceEvent = FileSpaceRevisionEvent | FileSpaceKeyRevokedEvent;
 export type RegisterFileProviderPushToken = z.infer<typeof registerFileProviderPushTokenSchema>;
 export type LegacyControlManifest = z.infer<typeof legacyControlManifestSchema>;

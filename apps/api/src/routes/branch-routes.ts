@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 
 import {
+  branchConflictsQuerySchema,
   createBranchSchema,
   fileItemVersionsQuerySchema,
   fileVersionsQuerySchema,
@@ -107,6 +108,25 @@ export function registerBranchRoutes(app: Hono, ctx: SupadriveRouteContext): voi
     }
   };
 
+  const handleBranchConflicts = async (
+    context: Context,
+    resolve: (requestedBranch?: string) => Promise<FilesTarget | Response>,
+  ): Promise<Response> => {
+    try {
+      const body = context.req.method === "POST" ? await context.req.json().catch(() => ({})) as Record<string, unknown> : {};
+      const input = branchConflictsQuerySchema.parse({ ...body, ...context.req.query() });
+      const resolved = await resolve(input.targetBranch);
+      if (resolved instanceof Response) return resolved;
+      return context.json(await store.previewLandBranch({
+        ...resolved.scope,
+        sourceBranchID: decodeBranchParam(context),
+        ...(input.targetBranch ? { targetBranchID: input.targetBranch } : {}),
+      }));
+    } catch (error) {
+      return jsonError(context, error);
+    }
+  };
+
   const handleDeleteBranch = async (
     context: Context,
     resolve: (requestedBranch?: string) => Promise<FilesTarget | Response>,
@@ -141,6 +161,13 @@ export function registerBranchRoutes(app: Hono, ctx: SupadriveRouteContext): voi
   );
   app.post("/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/branches/:branchID/land", (context) =>
     handleLandBranch(context, (targetBranch) => resolveParamTarget(context, ctx, "write", targetBranch)),
+  );
+
+  app.on(["GET", "POST"], "/v1/branches/:branchID/conflicts", (context) =>
+    handleBranchConflicts(context, (targetBranch) => resolveFilesTarget(context, ctx, "read", targetBranch)),
+  );
+  app.on(["GET", "POST"], "/v1/teams/:teamID/workspaces/:workspaceID/file-spaces/:fileSpaceID/branches/:branchID/conflicts", (context) =>
+    handleBranchConflicts(context, (targetBranch) => resolveParamTarget(context, ctx, "read", targetBranch)),
   );
 
   app.delete("/v1/branches/:branchID", (context) =>

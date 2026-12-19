@@ -439,7 +439,7 @@ describe("Supadrive TypeScript API", () => {
     const response = await postJSON(app, "/v1/login/code", { email: "person@example.com" });
 
     expect(response.status).toBe(500);
-    await expect(response.json()).resolves.toEqual({ error: "request failed" });
+    await expect(response.json()).resolves.toEqual({ error: "request failed", effect: "Unknown" });
   });
 });
 

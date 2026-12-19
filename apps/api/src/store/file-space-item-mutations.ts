@@ -107,6 +107,133 @@ async function replayOrRefresh(
   return host.refreshedUploadingReplay(replay);
 }
 
+async function propagateInodeContent(
+  host: FileSpaceItemMutationHost,
+  item: FileSpaceItem,
+  itemRevision: number,
+): Promise<number> {
+  let revision = itemRevision;
+  if (!item.inodeID || item.kind !== "file") return revision;
+  const branchID = item.branchID ?? DEFAULT_BRANCH_ID;
+  for (const sibling of await host.effectiveItems(branchID)) {
+    if (
+      sibling.id === item.id
+      || sibling.inodeID !== item.inodeID
+      || sibling.deletedAt
+      || (sibling.branchID ?? DEFAULT_BRANCH_ID) !== branchID
+    ) continue;
+    const next: FileSpaceItem = {
+      ...sibling,
+      version: Math.max(sibling.version + 1, item.version),
+      modifiedAt: item.modifiedAt,
+      uploadStatus: "complete",
+      chunks: item.chunks ?? [],
+    };
+    for (const field of inodeContentFields) {
+      if (item[field] === undefined) delete next[field];
+      else Object.assign(next, { [field]: item[field] });
+    }
+    await host.updateItem(next);
+    revision = await host.advanceRevision(revision);
+    await host.registerVersion(next, revision);
+    await host.appendChange({ revision, operation: "upsert", itemID: next.id, item: next });
+  }
+  return revision;
+}
+
+const inodeContentFields = [
+  "objectKey",
+  "objectETag",
+  "objectVersionID",
+  "sizeBytes",
+  "contentType",
+  "contentSha256",
+  "slabOffset",
+  "slabLength",
+  "encrypted",
+  "encryptionIV",
+  "dekVersion",
+  "mode",
+  "chunkSizeBytes",
+] as const satisfies ReadonlyArray<keyof FileSpaceItem>;
+
+export async function linkFileSpaceItem(
+  host: FileSpaceItemMutationHost,
+  input: FileSpaceScopeInput & {
+    itemID: string;
+    parentItemID: string | null;
+    name: string;
+    nameKey?: string;
+    idempotencyKey: string;
+    modifiedAt: string;
+    requestFingerprint: string;
+  },
+): Promise<CommittedItemMutation> {
+  const replay = await host.replay<CommittedItemMutation>("link-item", input.idempotencyKey, input.requestFingerprint);
+  if (replay) {
+    return replay;
+  }
+  const branchID = input.branchID ?? DEFAULT_BRANCH_ID;
+  const target = await requireEffectiveItem(host, input.itemID, branchID);
+  const activeRevision = await host.currentRevision({ lock: true });
+  if (target.kind !== "file" || !target.objectKey || target.uploadStatus === "uploading") {
+    throw new Error("item is not a file");
+  }
+  if (branchID !== DEFAULT_BRANCH_ID) {
+    if (input.parentItemID !== null) {
+      const effective = await host.effectiveItems(branchID);
+      const parent = effective.find((item) => item.id === input.parentItemID || item.originItemID === input.parentItemID);
+      if (!parent || parent.kind !== "folder") {
+        throw new Error("parent folder not found");
+      }
+    }
+  } else {
+    await host.requireParentFolder(input.parentItemID);
+  }
+  await host.requireUniqueSiblingName(input.parentItemID, input.name, undefined, branchID, input.nameKey);
+  const inodeID = target.inodeID ?? target.originItemID ?? target.id;
+  let revision = activeRevision;
+  if (!target.inodeID) {
+    revision = await host.advanceRevision(revision);
+    const isCOW = (target.branchID ?? DEFAULT_BRANCH_ID) !== branchID;
+    const updatedTarget: FileSpaceItem = {
+      ...target,
+      id: isCOW ? host.newPrefixedID("item") : target.id,
+      branchID,
+      ...(isCOW ? { originItemID: target.originItemID ?? target.id } : {}),
+      inodeID,
+      version: target.version + 1,
+    };
+    await (isCOW ? host.insertItem(updatedTarget) : host.updateItem(updatedTarget));
+    await host.registerVersion(updatedTarget, revision);
+    await host.appendChange({ revision, operation: "upsert", itemID: updatedTarget.id, item: updatedTarget });
+  }
+  const link: FileSpaceItem = {
+    id: host.newPrefixedID("item"),
+    fileSpaceID: input.fileSpaceID,
+    branchID,
+    parentItemID: input.parentItemID,
+    kind: "file",
+    name: input.name,
+    version: 1,
+    inodeID,
+    uploadStatus: "complete",
+    chunks: target.chunks ?? [],
+    modifiedAt: target.modifiedAt,
+  };
+  for (const field of inodeContentFields) {
+    if (target[field] !== undefined) Object.assign(link, { [field]: target[field] });
+  }
+  await host.insertItem(link, input.nameKey);
+  revision = await host.advanceRevision(revision);
+  await host.registerVersion(link, revision);
+  await host.setBranchHead(branchID, revision);
+  await host.appendChange({ revision, operation: "upsert", itemID: link.id, item: link });
+  const result: CommittedItemMutation = { status: "committed", item: link, revision };
+  await host.saveIdempotency("link-item", input.idempotencyKey, input.requestFingerprint, result);
+  return result;
+}
+
 export async function createFileSpaceItem(
   host: FileSpaceItemMutationHost,
   input: CreateFileSpaceItemStoreInput & { objectPrefix: string },
@@ -340,11 +467,12 @@ export async function prepareFileReplacement(
       if (input.encryptionIV === undefined) delete nextItem.encryptionIV;
       if (input.dekVersion === undefined) delete nextItem.dekVersion;
       await (isCOW ? host.insertItem(nextItem, input.nameKey) : host.updateItem(nextItem, input.nameKey));
-      const revision = await host.advanceRevision(activeRevision);
-      await host.registerVersion(nextItem, revision);
+      const itemRevision = await host.advanceRevision(activeRevision);
+      await host.registerVersion(nextItem, itemRevision);
+      await host.appendChange({ revision: itemRevision, operation: "upsert", itemID: nextItem.id, item: nextItem });
+      const revision = await propagateInodeContent(host, nextItem, itemRevision);
       await host.setBranchHead(targetBranchID, revision);
       const result: CommittedItemMutation = { status: "committed", item: nextItem, revision };
-      await host.appendChange({ revision, operation: "upsert", itemID: nextItem.id, item: nextItem });
       await host.saveIdempotency("replace-file", input.idempotencyKey, input.requestFingerprint, result);
       return result;
     });
@@ -521,12 +649,13 @@ export async function finalizeFileUpload(
       uploadStatus: "complete",
     };
     await host.updateItem(item);
-    const revision = await host.advanceRevision(baseRevision);
-    await host.registerVersion(item, revision);
+    const itemRevision = await host.advanceRevision(baseRevision);
+    await host.registerVersion(item, itemRevision);
+    await host.appendChange({ revision: itemRevision, operation: "upsert", itemID: item.id, item });
+    const revision = await propagateInodeContent(host, item, itemRevision);
     await host.setBranchHead(item.branchID ?? DEFAULT_BRANCH_ID, revision);
     await host.deleteUpload(upload.id);
     const result: CommittedItemMutation = { status: "committed", item, revision };
-    await host.appendChange({ revision, operation: "upsert", itemID: item.id, item });
     await host.saveIdempotency("finalize-upload", input.idempotencyKey, input.requestFingerprint, result);
     await host.updateIdempotencyResult(upload.prepareIdempotencyKey, result);
     return result;
@@ -607,12 +736,13 @@ export async function finalizeFileUpload(
     if (current) await host.updateItem(item);
     else await host.insertItem(item);
   }
-  const revision = await host.advanceRevision(baseRevision);
-  await host.registerVersion(item, revision);
+  const itemRevision = await host.advanceRevision(baseRevision);
+  await host.registerVersion(item, itemRevision);
+  await host.appendChange({ revision: itemRevision, operation: "upsert", itemID: item.id, item });
+  const revision = await propagateInodeContent(host, item, itemRevision);
   await host.setBranchHead(item.branchID ?? DEFAULT_BRANCH_ID, revision);
   await host.deleteUpload(upload.id);
   const result: CommittedItemMutation = { status: "committed", item, revision };
-  await host.appendChange({ revision, operation: "upsert", itemID: item.id, item });
   await host.saveIdempotency("finalize-upload", input.idempotencyKey, input.requestFingerprint, result);
   await host.updateIdempotencyResult(upload.prepareIdempotencyKey, result);
   return result;
@@ -667,11 +797,12 @@ export async function updateFileSpaceItem(
     modifiedAt: input.modifiedAt,
   };
   await (isCOW ? host.insertItem(item) : host.updateItem(item));
-  const revision = await host.advanceRevision(activeRevision);
-  await host.registerVersion(item, revision);
+  const itemRevision = await host.advanceRevision(activeRevision);
+  await host.registerVersion(item, itemRevision);
+  await host.appendChange({ revision: itemRevision, operation: "upsert", itemID: item.id, item });
+  const revision = await propagateInodeContent(host, item, itemRevision);
   await host.setBranchHead(targetBranchID, revision);
   const result: CommittedItemMutation = { status: "committed", item, revision };
-  await host.appendChange({ revision, operation: "upsert", itemID: item.id, item });
   await host.saveIdempotency("update-item", input.idempotencyKey, input.requestFingerprint, result);
   return result;
 }

@@ -17,6 +17,20 @@ describe("FileSpaceEventBroker", () => {
     second.close();
   });
 
+  it("queues key revocations ahead of coalesced revisions", async () => {
+    const broker = new FileSpaceEventBroker();
+    const subscription = broker.subscribe("space-1");
+
+    broker.publish({ fileSpaceID: "space-1", revision: 3, emittedAt: "2026-08-14T12:00:00.000Z" });
+    broker.publish({ type: "key_revoked", fileSpaceID: "space-1", keyIDs: ["key-1"], emittedAt: "2026-08-14T12:00:01.000Z" });
+    broker.publish({ fileSpaceID: "space-1", revision: 4, emittedAt: "2026-08-14T12:00:02.000Z" });
+
+    await expect(subscription.next(50)).resolves.toMatchObject({ type: "key_revoked", keyIDs: ["key-1"] });
+    await expect(subscription.next(50)).resolves.toMatchObject({ revision: 4 });
+    await expect(subscription.next(5)).resolves.toBeNull();
+    subscription.close();
+  });
+
   it("delivers a revision to an active waiter and closes cleanly", async () => {
     const broker = new FileSpaceEventBroker();
     const subscription = broker.subscribe("space-1");

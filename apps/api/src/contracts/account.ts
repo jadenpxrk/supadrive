@@ -34,6 +34,7 @@ export const fileSpaceDeletionPhrase = "delete space";
 export const fileSpaceDeletionDelayDays = 7;
 
 export const encryptionModeSchema = z.enum(["none", "managed_kms", "client_e2ee"]);
+export const storageClassSchema = z.enum(["multi-zone", "high-performance"]);
 
 export const fileSpaceSchema = z.object({
   id: idSchema,
@@ -44,6 +45,8 @@ export const fileSpaceSchema = z.object({
   encryptionMode: encryptionModeSchema.optional(),
   kmsKeyArn: z.string().min(1).max(512).nullable().optional(),
   dekVersion: z.number().int().positive().optional(),
+  storageClass: storageClassSchema.optional(),
+  region: z.string().min(1).max(64).nullable().optional(),
   createdBy: idSchema.optional(),
   createdAt: z.string(),
   purgeAt: z.string().optional(),
@@ -112,6 +115,8 @@ export const createFileSpaceSchema = z.object({
   caseSensitive: z.boolean().optional(),
   encryptionMode: encryptionModeSchema.default("none"),
   kmsKeyArn: z.string().trim().min(1).max(512).optional(),
+  storageClass: storageClassSchema.optional(),
+  region: z.string().trim().min(1).max(64).optional(),
 });
 
 export const rotateFileSpaceEncryptionKeySchema = z.object({
@@ -225,6 +230,7 @@ export type Team = z.infer<typeof teamSchema>;
 export type Workspace = z.infer<typeof workspaceSchema>;
 export type FileSpace = z.infer<typeof fileSpaceSchema>;
 export type EncryptionMode = z.infer<typeof encryptionModeSchema>;
+export type StorageClass = z.infer<typeof storageClassSchema>;
 export type FileSpaceEncryptionResponse = z.infer<typeof fileSpaceEncryptionResponseSchema>;
 export type ScheduleFileSpaceDeletion = z.infer<typeof scheduleFileSpaceDeletionSchema>;
 export type FileSpaceWithAppConfig = z.infer<typeof fileSpaceWithAppConfigSchema>;

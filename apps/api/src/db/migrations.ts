@@ -891,6 +891,39 @@ export const migrations: Migration[] = [
       "CREATE INDEX supadrive_file_locks_active_idx ON supadrive_file_locks (file_space_id, branch_id, item_id, expires_at)",
     ],
   },
+  {
+    id: "026_spacefs_parity",
+    sql: [
+      "ALTER TABLE supadrive_access_keys ALTER COLUMN file_space_id DROP NOT NULL",
+      "ALTER TABLE supadrive_access_keys ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false",
+      "ALTER TABLE supadrive_access_keys ADD COLUMN IF NOT EXISTS parent_key_id text",
+      "ALTER TABLE supadrive_access_keys ADD COLUMN IF NOT EXISTS owner_type text NOT NULL DEFAULT 'user'",
+      "CREATE INDEX IF NOT EXISTS supadrive_access_keys_parent_idx ON supadrive_access_keys (parent_key_id)",
+      "ALTER TABLE supadrive_file_space_items ADD COLUMN IF NOT EXISTS inode_id text",
+      "CREATE INDEX IF NOT EXISTS supadrive_file_space_items_inode_idx ON supadrive_file_space_items (file_space_id, branch_id, inode_id)",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS storage_class text NOT NULL DEFAULT 'multi-zone'",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS region text",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS e2ee_owner_fingerprint text",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS e2ee_signing_public_key text",
+      "ALTER TABLE supadrive_file_spaces ADD COLUMN IF NOT EXISTS e2ee_signing_generation integer NOT NULL DEFAULT 1",
+      `
+      CREATE TABLE supadrive_e2ee_devices (
+        file_space_id text NOT NULL REFERENCES supadrive_file_spaces(id) ON DELETE CASCADE,
+        device_fingerprint text NOT NULL,
+        public_key_base64 text NOT NULL,
+        wrapped_drive_key text,
+        status text NOT NULL CHECK (status IN ('pending', 'granted', 'revoked')),
+        access text NOT NULL CHECK (access IN ('read', 'write')),
+        signing_generation integer NOT NULL DEFAULT 1,
+        requested_by text REFERENCES supadrive_users(id),
+        granted_by text REFERENCES supadrive_users(id),
+        created_at timestamptz NOT NULL DEFAULT NOW(),
+        updated_at timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (file_space_id, device_fingerprint)
+      )
+      `,
+    ],
+  },
 ];
 
 export async function runMigrations(database: Database): Promise<string[]> {

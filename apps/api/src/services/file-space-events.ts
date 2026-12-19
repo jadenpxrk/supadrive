@@ -1,35 +1,46 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
-import type { FileSpaceRevisionEvent } from "../contracts/files.js";
+import type { FileSpaceEvent, FileSpaceKeyRevokedEvent, FileSpaceRevisionEvent } from "../contracts/files.js";
 import type { Queryable } from "../db/postgres.js";
 
 const EVENTS_CHANNEL = "supadrive_file_space_events";
 
 export type FileSpaceEventSubscription = {
-  next(timeoutMs: number): Promise<FileSpaceRevisionEvent | null>;
+  next(timeoutMs: number): Promise<FileSpaceEvent | null>;
   close(): void;
 };
 
+export function isKeyRevokedEvent(event: FileSpaceEvent): event is FileSpaceKeyRevokedEvent {
+  return "type" in event && event.type === "key_revoked";
+}
+
 class Subscription implements FileSpaceEventSubscription {
   private latest?: FileSpaceRevisionEvent;
+  private readonly controls: FileSpaceKeyRevokedEvent[] = [];
   private closed = false;
-  private waiter?: (event: FileSpaceRevisionEvent | null) => void;
+  private waiter?: (event: FileSpaceEvent | null) => void;
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly onClose: () => void) {}
 
-  push(event: FileSpaceRevisionEvent): void {
+  push(event: FileSpaceEvent): void {
     if (this.closed) return;
     if (this.waiter) {
       this.finishWait(event);
       return;
     }
+    if (isKeyRevokedEvent(event)) {
+      this.controls.push(event);
+      return;
+    }
     if (!this.latest || event.revision >= this.latest.revision) this.latest = event;
   }
 
-  async next(timeoutMs: number): Promise<FileSpaceRevisionEvent | null> {
+  async next(timeoutMs: number): Promise<FileSpaceEvent | null> {
     if (this.closed) return null;
+    const control = this.controls.shift();
+    if (control) return control;
     if (this.latest) {
       const event = this.latest;
       this.latest = undefined;
@@ -47,10 +58,11 @@ class Subscription implements FileSpaceEventSubscription {
     this.closed = true;
     this.finishWait(null);
     this.latest = undefined;
+    this.controls.length = 0;
     this.onClose();
   }
 
-  private finishWait(event: FileSpaceRevisionEvent | null): void {
+  private finishWait(event: FileSpaceEvent | null): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     const waiter = this.waiter;
@@ -74,7 +86,7 @@ export class FileSpaceEventBroker {
     return subscription;
   }
 
-  publish(event: FileSpaceRevisionEvent): void {
+  publish(event: FileSpaceEvent): void {
     for (const subscription of this.subscriptions.get(event.fileSpaceID) ?? []) {
       subscription.push(event);
     }
@@ -85,7 +97,7 @@ export class FileSpaceEventBroker {
 
 type NotifyPayload = {
   instanceID: string;
-  event: FileSpaceRevisionEvent;
+  event: FileSpaceEvent;
 };
 
 export class PostgresFileSpaceEventBroker extends FileSpaceEventBroker {
@@ -120,7 +132,7 @@ export class PostgresFileSpaceEventBroker extends FileSpaceEventBroker {
     return super.subscribe(fileSpaceID);
   }
 
-  override publish(event: FileSpaceRevisionEvent): void {
+  override publish(event: FileSpaceEvent): void {
     super.publish(event);
     if (this.closed) return;
     const payload: NotifyPayload = { instanceID: this.instanceID, event };

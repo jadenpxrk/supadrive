@@ -16,6 +16,7 @@ import type { Database, Queryable } from "../db/postgres.js";
 import { hashAccessKeySecret, isAccessKeyToken } from "../services/access-key.js";
 import { sessionTokenDigest } from "../services/session.js";
 import {
+  accessKeyCoversFileSpace,
   buildAppConfig,
   joinPrefix,
   type ResolvedAccessKey,
@@ -73,11 +74,11 @@ export class PostgresAccountStoreCore {
     }
     const team = await this.teamByID(row.team_id);
     const workspace = await this.workspaceByID(row.workspace_id);
-    const fileSpace = await this.fileSpaceByID(row.file_space_id);
-    if (!team || !workspace || !fileSpace || workspace.teamID !== team.id || fileSpace.workspaceID !== workspace.id) {
+    const fileSpace = row.file_space_id === null ? null : await this.fileSpaceByID(row.file_space_id);
+    if (!team || !workspace || workspace.teamID !== team.id || (row.file_space_id !== null && (!fileSpace || fileSpace.workspaceID !== workspace.id))) {
       throw new Error("session expired");
     }
-    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+    if (fileSpace?.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
       throw new Error("filespace not found");
     }
     await this.database.query(`
@@ -89,7 +90,7 @@ export class PostgresAccountStoreCore {
       user: user ?? { id: row.created_by, email: "key@local.supadrive", createdAt: iso(row.created_at) },
       team,
       workspace,
-      fileSpace,
+      ...(fileSpace ? { fileSpace } : {}),
       deviceID: `key:${row.id}`,
       storage,
     });
@@ -101,9 +102,12 @@ export class PostgresAccountStoreCore {
       branchID: row.branch_id,
       name: row.name,
       access: row.access,
+      isAdmin: Boolean(row.is_admin),
+      ownerType: row.owner_type ?? "user",
+      parentKeyID: row.parent_key_id ?? null,
       createdBy: row.created_by,
       expiresAt: row.expires_at ? iso(row.expires_at) : null,
-      caseSensitive: Boolean(fileSpace.caseSensitive),
+      caseSensitive: Boolean(fileSpace?.caseSensitive),
       storage: {
         bucket: appConfig.bucket!,
         region: appConfig.region!,
@@ -128,7 +132,7 @@ export class PostgresAccountStoreCore {
     await this.purgeExpiredFileSpaces(input.now, input.storage);
     if (isAccessKeyToken(input.token)) {
       const key = await this.resolveAccessKey(input);
-      if (key.teamID !== input.teamID || key.workspaceID !== input.workspaceID || key.fileSpaceID !== input.fileSpaceID) {
+      if (!accessKeyCoversFileSpace(key, input)) {
         throw new Error("forbidden");
       }
       if (input.branchID !== undefined && key.branchID !== null && input.branchID !== key.branchID) {
@@ -141,8 +145,8 @@ export class PostgresAccountStoreCore {
       const user = await this.userByIDWith(this.database, key.createdBy);
       const team = await this.teamByID(key.teamID);
       const workspace = await this.workspaceByID(key.workspaceID);
-      const fileSpace = await this.fileSpaceByID(key.fileSpaceID);
-      if (!team || !workspace || !fileSpace) {
+      const fileSpace = await this.fileSpaceByID(input.fileSpaceID);
+      if (!team || !workspace || !fileSpace || fileSpace.workspaceID !== workspace.id || (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime())) {
         throw new Error("filespace not found");
       }
       const resolvedUser = user ?? { id: key.createdBy, email: "key@local.supadrive", createdAt: new Date().toISOString() };

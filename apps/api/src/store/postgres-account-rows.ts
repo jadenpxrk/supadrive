@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import type { AccessKeySummary } from "../contracts/access-keys.js";
 import type {
   EncryptionMode,
+  StorageClass,
   FileSpace,
   GrantedFileSpaceAccess,
   Team,
@@ -62,18 +63,23 @@ export type FileSpaceRow = {
   encryption_mode: EncryptionMode;
   kms_key_arn: string | null;
   dek_version: number | string;
+  storage_class?: StorageClass | null;
+  region?: string | null;
   created_by: string;
   created_at: Date | string;
   purge_at: Date | string | null;
 };
 
-export const fileSpaceColumns = "id, team_id, workspace_id, name, case_sensitive, encryption_mode, kms_key_arn, dek_version, created_by, created_at, purge_at";
+export const fileSpaceColumns = "id, team_id, workspace_id, name, case_sensitive, encryption_mode, kms_key_arn, dek_version, storage_class, region, created_by, created_at, purge_at";
 
 export type AccessKeyRow = {
   id: string;
   team_id: string;
   workspace_id: string;
-  file_space_id: string;
+  file_space_id: string | null;
+  is_admin: boolean | null;
+  parent_key_id: string | null;
+  owner_type: "user" | "workspace" | null;
   branch_id: string | null;
   name: string;
   key_prefix: string;
@@ -86,7 +92,7 @@ export type AccessKeyRow = {
 };
 
 export const accessKeyColumns = `id, team_id, workspace_id, file_space_id, branch_id, name, key_prefix,
-  access, created_by, created_at, expires_at, revoked_at, last_used_at`;
+  access, is_admin, parent_key_id, owner_type, created_by, created_at, expires_at, revoked_at, last_used_at`;
 
 export function accessKeyFromRow(row: AccessKeyRow): AccessKeySummary {
   return {
@@ -97,7 +103,9 @@ export function accessKeyFromRow(row: AccessKeyRow): AccessKeySummary {
     branchID: row.branch_id,
     name: row.name,
     keyPrefix: row.key_prefix,
-    access: row.access,
+    access: row.is_admin ? "admin" : row.access,
+    ownerType: row.owner_type ?? "user",
+    parentKeyID: row.parent_key_id ?? null,
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     expiresAt: row.expires_at ? iso(row.expires_at) : null,
@@ -149,6 +157,7 @@ export type FileSpaceItemRow = {
   object_version_id: string | null;
   content_sha256: string | null;
   origin_item_id: string | null;
+  inode_id?: string | null;
   encrypted: boolean;
   encryption_iv: string | null;
   dek_version: number | string | null;
@@ -167,7 +176,7 @@ export type FileSpaceItemRow = {
 };
 
 export const fileSpaceItemColumns = `id, file_space_id, branch_id, parent_item_id, kind, name, mode, link_target, version,
-  size_bytes, content_type, modified_at, object_key, object_etag, object_version_id, content_sha256, origin_item_id,
+  size_bytes, content_type, modified_at, object_key, object_etag, object_version_id, content_sha256, origin_item_id, inode_id,
   encrypted, encryption_iv, dek_version, slab_offset, slab_length, chunk_size_bytes, source, workspace, bucket, region, endpoint, tags, upload_status, chunks, deleted_at`;
 
 export type BranchRow = {
@@ -306,6 +315,8 @@ export function fileSpaceFromRow(row: FileSpaceRow): FileSpace {
     encryptionMode: row.encryption_mode,
     kmsKeyArn: row.kms_key_arn,
     dekVersion: Number(row.dek_version),
+    storageClass: row.storage_class ?? "multi-zone",
+    ...(row.region ? { region: row.region } : {}),
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     ...(row.purge_at ? { purgeAt: iso(row.purge_at) } : {}),
@@ -331,6 +342,7 @@ export function fileSpaceItemFromRow(row: FileSpaceItemRow): FileSpaceItem {
     ...(row.object_version_id == null ? {} : { objectVersionID: row.object_version_id }),
     ...(row.content_sha256 == null ? {} : { contentSha256: row.content_sha256 }),
     ...(row.origin_item_id == null ? {} : { originItemID: row.origin_item_id }),
+    ...(row.inode_id == null ? {} : { inodeID: row.inode_id }),
     ...(row.encrypted ? { encrypted: true } : {}),
     ...(row.encryption_iv == null ? {} : { encryptionIV: row.encryption_iv }),
     ...(row.dek_version == null ? {} : { dekVersion: Number(row.dek_version) }),
@@ -354,8 +366,8 @@ export async function insertFileSpaceItem(client: Queryable, item: FileSpaceItem
     INSERT INTO supadrive_file_space_items (
       id, file_space_id, branch_id, parent_item_id, kind, name, name_key, mode, link_target, version, size_bytes,
       content_type, modified_at, object_key, object_etag, object_version_id, content_sha256, origin_item_id,
-      encrypted, encryption_iv, slab_offset, slab_length, chunk_size_bytes, source, workspace, bucket, region, endpoint, tags, upload_status, chunks, dek_version
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+      encrypted, encryption_iv, slab_offset, slab_length, chunk_size_bytes, source, workspace, bucket, region, endpoint, tags, upload_status, chunks, dek_version, inode_id
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
   `, [
     item.id, item.fileSpaceID, item.branchID ?? DEFAULT_BRANCH_ID, item.parentItemID, item.kind, item.name,
     nameKey ?? itemNameKey(item.name, caseSensitive), item.mode ?? null, item.linkTarget ?? null, item.version,
@@ -365,7 +377,7 @@ export async function insertFileSpaceItem(client: Queryable, item: FileSpaceItem
     item.chunkSizeBytes ?? null, item.source ?? null, item.workspace ?? null, item.bucket ?? null, item.region ?? null,
     item.endpoint ?? null, item.tags ? JSON.stringify(item.tags) : null,
     item.uploadStatus ?? null, item.chunks ? JSON.stringify(item.chunks) : null,
-    item.dekVersion ?? null,
+    item.dekVersion ?? null, item.inodeID ?? null,
   ]);
 }
 
@@ -378,7 +390,7 @@ export async function updateStoredItem(client: Queryable, item: FileSpaceItem, c
       object_etag = $13, object_version_id = $14, content_sha256 = $15, origin_item_id = $16,
       encrypted = $17, encryption_iv = $18, slab_offset = $28, slab_length = $29,
       chunk_size_bytes = $19, source = $20, workspace = $21, bucket = $22, region = $23, endpoint = $24,
-      tags = $25, upload_status = $26, chunks = $27, dek_version = $31
+      tags = $25, upload_status = $26, chunks = $27, dek_version = $31, inode_id = $32
     WHERE id = $1 AND file_space_id = $2
   `, [
     item.id, item.fileSpaceID, item.parentItemID, item.name, itemNameKey(item.name, caseSensitive),
@@ -392,6 +404,7 @@ export async function updateStoredItem(client: Queryable, item: FileSpaceItem, c
     item.slabOffset ?? null, item.slabLength ?? null,
     nameKey ?? null,
     item.dekVersion ?? null,
+    item.inodeID ?? null,
   ]);
   if (updated.rowCount !== 1) throw new Error("item not found");
 }

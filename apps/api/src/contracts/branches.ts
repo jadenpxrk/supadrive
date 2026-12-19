@@ -14,6 +14,10 @@ export const createBranchSchema = z.object({
   fromBranch: branchSlugSchema.optional(),
 });
 
+export const branchConflictsQuerySchema = z.object({
+  targetBranch: branchSlugSchema.optional(),
+});
+
 export const landBranchSchema = z.object({
   targetBranch: branchSlugSchema.optional(),
   strategy: z.enum(["fail", "source_wins"]).default("fail"),
@@ -82,6 +86,16 @@ export type BranchConflict = {
   path: string;
   itemID: string;
   reason: string;
+};
+
+export type LandBranchPreview = {
+  sourceBranchID: string;
+  targetBranchID: string;
+  canLand: boolean;
+  conflicts: BranchConflict[];
+  createCount: number;
+  updateCount: number;
+  deleteCount: number;
 };
 
 export type LandBranchResult = {

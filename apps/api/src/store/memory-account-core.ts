@@ -8,6 +8,7 @@ import type {
   User,
 } from "../contracts/account.js";
 import {
+  accessKeyCoversFileSpace,
   buildAppConfig,
   joinPrefix,
   type ResolvedAccessKey,
@@ -102,11 +103,11 @@ export class MemoryAccountStoreCore {
     }
     const team = this.state.teams.get(key.teamID);
     const workspace = this.state.workspaces.get(key.workspaceID);
-    const fileSpace = this.state.fileSpaces.get(key.fileSpaceID);
-    if (!team || !workspace || !fileSpace || workspace.teamID !== team.id || fileSpace.workspaceID !== workspace.id) {
+    const fileSpace = key.fileSpaceID === null ? undefined : this.state.fileSpaces.get(key.fileSpaceID);
+    if (!team || !workspace || workspace.teamID !== team.id || (key.fileSpaceID !== null && (!fileSpace || fileSpace.workspaceID !== workspace.id))) {
       throw new Error("session expired");
     }
-    if (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
+    if (fileSpace?.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime()) {
       throw new Error("filespace not found");
     }
     key.lastUsedAt = input.now.toISOString();
@@ -116,7 +117,7 @@ export class MemoryAccountStoreCore {
       user: user ?? { id: key.createdBy, email: "key@local.supadrive", createdAt: key.createdAt },
       team,
       workspace,
-      fileSpace,
+      ...(fileSpace ? { fileSpace } : {}),
       deviceID: `key:${key.id}`,
       storage,
     });
@@ -127,10 +128,13 @@ export class MemoryAccountStoreCore {
       fileSpaceID: key.fileSpaceID,
       branchID: key.branchID,
       name: key.name,
-      access: key.access,
+      access: key.access === "admin" ? "write" : key.access,
+      isAdmin: key.access === "admin",
+      ownerType: key.ownerType,
+      parentKeyID: key.parentKeyID,
       createdBy: key.createdBy,
       expiresAt: key.expiresAt,
-      caseSensitive: Boolean(fileSpace.caseSensitive),
+      caseSensitive: Boolean(fileSpace?.caseSensitive),
       storage: {
         bucket: appConfig.bucket!,
         region: appConfig.region!,
@@ -154,7 +158,7 @@ export class MemoryAccountStoreCore {
   }): Promise<StorageGrantContext> {
     if (isAccessKeyToken(input.token)) {
       const key = await this.resolveAccessKey(input);
-      if (key.teamID !== input.teamID || key.workspaceID !== input.workspaceID || key.fileSpaceID !== input.fileSpaceID) {
+      if (!accessKeyCoversFileSpace(key, input)) {
         throw new Error("forbidden");
       }
       if (input.branchID !== undefined && key.branchID !== null && input.branchID !== key.branchID) {
@@ -167,7 +171,10 @@ export class MemoryAccountStoreCore {
       const user = this.state.users.get(key.createdBy);
       const team = this.state.teams.get(key.teamID)!;
       const workspace = this.state.workspaces.get(key.workspaceID)!;
-      const fileSpace = this.state.fileSpaces.get(key.fileSpaceID)!;
+      const fileSpace = this.state.fileSpaces.get(input.fileSpaceID);
+      if (!fileSpace || fileSpace.workspaceID !== workspace.id || (fileSpace.purgeAt && Date.parse(fileSpace.purgeAt) <= input.now.getTime())) {
+        throw new Error("filespace not found");
+      }
       const resolvedUser = user ?? { id: key.createdBy, email: "key@local.supadrive", createdAt: new Date().toISOString() };
       return {
         user: resolvedUser,

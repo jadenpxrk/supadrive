@@ -1,10 +1,11 @@
-import type { AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
+import type { AccessKeyOwnerType, AccessKeySummary, CreatedAccessKey } from "../contracts/access-keys.js";
 import type {
   AppConfig,
   CreateFileSpaceResponse,
   CreateTeamResponse,
   EncryptionMode,
   FileSpace,
+  StorageClass,
   FileSpaceAccess,
   GrantedFileSpaceAccess,
   LoginResponse,
@@ -17,6 +18,7 @@ import type {
   Workspace,
 } from "../contracts/account.js";
 import type { AcquireFileLockResult, FileLockRecord, FileLockType } from "../contracts/files-api.js";
+import type { E2eeDeviceRecord, E2eeDeviceStatus, E2eeOwnerState } from "../contracts/e2ee.js";
 import type { FileSpaceStore } from "./file-space-store.js";
 import type { StoredFolderGrant } from "./folder-access.js";
 
@@ -66,6 +68,8 @@ export type AccountStore = FileSpaceStore & {
     encryptionMode?: EncryptionMode;
     kmsKeyArn?: string;
     wrappedDek?: string;
+    storageClass?: StorageClass;
+    region?: string;
   }): Promise<CreateFileSpaceResponse>;
   fileSpaceEncryption(input: {
     teamID: string;
@@ -130,7 +134,7 @@ export type AccountStore = FileSpaceStore & {
     now: Date;
     storage: StorageDefaults;
     confirmationPhrase: string;
-    code: string;
+    code?: string;
   }): Promise<{ purgeAt: string }>;
   cancelFileSpaceDeletion(input: {
     teamID: string;
@@ -181,6 +185,41 @@ export type AccountStore = FileSpaceStore & {
     now: Date;
     storage: StorageDefaults;
   }): Promise<ResolvedAccessKey>;
+  insertAccessKey(input: NewAccessKeyRecord): Promise<CreatedAccessKey>;
+  accessKeyByID(keyID: string): Promise<AccessKeySummary | null>;
+  listAccessKeyRecords(filter: { teamID?: string; workspaceID?: string; createdBy?: string }): Promise<AccessKeySummary[]>;
+  revokeAccessKeyIDs(input: { keyIDs: string[]; now: Date }): Promise<void>;
+  sessionUserID(input: { token: string; now: Date }): Promise<string>;
+  memberRole(input: { teamID: string; userID: string }): Promise<TeamRole | null>;
+  workspaceByIDRecord(workspaceID: string): Promise<Workspace | null>;
+  workspaceFileSpaces(workspaceID: string): Promise<FileSpace[]>;
+  e2eeOwnerState(fileSpaceID: string): Promise<E2eeOwnerState>;
+  setE2eeOwner(input: { fileSpaceID: string; ownerFingerprint: string; signingPublicKey: string }): Promise<E2eeOwnerState>;
+  rotateE2eeSigning(input: {
+    fileSpaceID: string;
+    signingPublicKey: string;
+    rewrappedGrants: Array<{ deviceFingerprint: string; wrappedDriveKey: string }>;
+    now: Date;
+  }): Promise<E2eeOwnerState>;
+  upsertE2eeDeviceRequest(input: {
+    fileSpaceID: string;
+    deviceFingerprint: string;
+    publicKeyBase64: string;
+    access: GrantedFileSpaceAccess;
+    requestedBy: string;
+    now: Date;
+  }): Promise<E2eeDeviceRecord>;
+  e2eeDevices(input: { fileSpaceID: string; status?: E2eeDeviceStatus }): Promise<E2eeDeviceRecord[]>;
+  e2eeDevice(input: { fileSpaceID: string; deviceFingerprint: string }): Promise<E2eeDeviceRecord | null>;
+  updateE2eeDevice(input: {
+    fileSpaceID: string;
+    deviceFingerprint: string;
+    status: E2eeDeviceStatus;
+    wrappedDriveKey: string | null;
+    access?: GrantedFileSpaceAccess;
+    grantedBy?: string;
+    now: Date;
+  }): Promise<E2eeDeviceRecord | null>;
   teamDirectory(input: { teamID: string; token: string; now: Date }): Promise<TeamDirectory>;
   createInvite(input: {
     teamID: string;
@@ -345,14 +384,32 @@ export type StoredAccessKey = AccessKeySummary & {
   keyHash: string;
 };
 
+export type NewAccessKeyRecord = {
+  teamID: string;
+  workspaceID: string;
+  fileSpaceID: string | null;
+  branchID: string | null;
+  name: string;
+  access: GrantedFileSpaceAccess;
+  isAdmin: boolean;
+  ownerType: AccessKeyOwnerType;
+  parentKeyID: string | null;
+  createdBy: string;
+  expiresAt: string | null;
+  now: Date;
+};
+
 export type ResolvedAccessKey = {
   id: string;
   teamID: string;
   workspaceID: string;
-  fileSpaceID: string;
+  fileSpaceID: string | null;
   branchID: string | null;
   name: string;
   access: GrantedFileSpaceAccess;
+  isAdmin: boolean;
+  ownerType: AccessKeyOwnerType;
+  parentKeyID: string | null;
   createdBy: string;
   expiresAt: string | null;
   caseSensitive: boolean;
@@ -426,6 +483,25 @@ export function buildAppConfig(input: AppConfigInput): AppConfig {
     priorityKey: filespace ? joinPrefix(basePrefix, filespace.id, "priority.json") : joinPrefix(basePrefix, "priority.json"),
     objectPrefix,
   };
+}
+
+export function accessKeyCoversFileSpace(
+  key: { teamID: string; workspaceID: string; fileSpaceID: string | null },
+  scope: { teamID: string; workspaceID: string; fileSpaceID: string },
+): boolean {
+  return key.teamID === scope.teamID
+    && key.workspaceID === scope.workspaceID
+    && (key.fileSpaceID === null || key.fileSpaceID === scope.fileSpaceID);
+}
+
+export function accessTokenFromAuthorization(header: string | undefined): string | null {
+  const [scheme, value] = (header ?? "").trim().split(/\s+/, 2);
+  if (!value) return null;
+  if (scheme?.toLowerCase() === "bearer") return value;
+  if (scheme?.toLowerCase() !== "basic") return null;
+  const decoded = Buffer.from(value, "base64").toString("utf8");
+  const separator = decoded.indexOf(":");
+  return (separator === -1 ? decoded : decoded.slice(separator + 1) || decoded.slice(0, separator)) || null;
 }
 
 export function sessionTokenFromAuthorization(header: string | undefined): string | null {

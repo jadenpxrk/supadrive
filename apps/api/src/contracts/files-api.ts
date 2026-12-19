@@ -35,6 +35,23 @@ export const filesContentPutQuerySchema = z.object({
   branch: branchIDSchema.optional(),
   mkdirs: z.enum(["true", "false"]).default("false"),
   mode: z.coerce.number().int().min(0).max(0o177777).optional(),
+  overwrite: z.enum(["true", "false"]).default("true"),
+  offset: z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+});
+
+export const filesStatsSchema = z.object({
+  paths: z.array(z.string().max(4096)).min(1).max(64),
+  branch: branchIDSchema.optional(),
+});
+
+export const filesSyncSchema = z.object({
+  branch: branchIDSchema.optional(),
+});
+
+export const filesLinkSchema = z.object({
+  targetPath: pathSchema,
+  linkPath: pathSchema,
+  branch: branchIDSchema.optional(),
 });
 
 export const filesPrepareUploadSchema = z.object({
