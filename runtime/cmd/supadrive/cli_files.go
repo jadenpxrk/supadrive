@@ -62,7 +62,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() > 0 {
 			path = fs.Arg(0)
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}
@@ -106,7 +106,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("files stat requires <path>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}
@@ -134,7 +134,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("files get requires <path>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}
@@ -184,7 +184,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 2 {
 			return fmt.Errorf("files put requires <local-file> <remote-path>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}
@@ -211,7 +211,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("files mkdir requires <path>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}
@@ -234,7 +234,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 2 {
 			return fmt.Errorf("files mv requires <from> <to>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}
@@ -257,7 +257,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("files rm requires <path>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}
@@ -276,7 +276,7 @@ func cmdFiles(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if err := parseInterspersed(fs, rest); err != nil {
 			return err
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(ctx, cf, deps)
 		if err != nil {
 			return err
 		}

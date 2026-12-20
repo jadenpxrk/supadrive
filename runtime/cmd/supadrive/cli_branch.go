@@ -23,7 +23,7 @@ func cmdBranch(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if err := parseInterspersed(fs, rest); err != nil {
 			return err
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(context.Background(), cf, deps)
 		if err != nil {
 			return err
 		}
@@ -50,7 +50,7 @@ func cmdBranch(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("branch create requires <name>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(context.Background(), cf, deps)
 		if err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func cmdBranch(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("branch land requires <branch>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(context.Background(), cf, deps)
 		if err != nil {
 			return err
 		}
@@ -102,7 +102,7 @@ func cmdBranch(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("branch delete requires <branch>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(context.Background(), cf, deps)
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func cmdBranch(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		if fs.NArg() != 1 {
 			return fmt.Errorf("branch conflicts requires <branch>")
 		}
-		client, err := newClient(cf, deps)
+		client, err := newDriveClient(context.Background(), cf, deps)
 		if err != nil {
 			return err
 		}

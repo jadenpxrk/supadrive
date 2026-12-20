@@ -173,6 +173,166 @@ func TestFsyncWaiterHonorsContextCancel(t *testing.T) {
 	}
 }
 
+func TestRelaxedFsyncReturnsImmediatelyAndCloseFlushes(t *testing.T) {
+	ctx := context.Background()
+	fb := newFakeBackend(true)
+	bb := &blockingBatchBackend{fakeBackend: fb, entered: make(chan struct{}), release: make(chan struct{})}
+	eng := newTestEngine(t, bb, func(o *Options) {
+		o.RelaxedFsync = true
+		o.FlushInterval = 5 * time.Millisecond
+	})
+
+	if err := createWriteFsync(ctx, eng, "first.txt", []byte("one")); err != nil {
+		t.Fatalf("first Fsync: %v", err)
+	}
+	select {
+	case <-bb.entered:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for background flush to enter Batch")
+	}
+
+	secondErr := make(chan error, 1)
+	go func() { secondErr <- createWriteFsync(ctx, eng, "second.txt", []byte("two")) }()
+	select {
+	case err := <-secondErr:
+		if err != nil {
+			t.Fatalf("second relaxed Fsync: %v", err)
+		}
+	case <-time.After(time.Second):
+		close(bb.release)
+		t.Fatalf("relaxed Fsync blocked on in-flight Batch")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- eng.Close() }()
+	time.Sleep(20 * time.Millisecond)
+	close(bb.release)
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for Close to flush")
+	}
+
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	for name, want := range map[string]string{"/first.txt": "one", "/second.txt": "two"} {
+		it, ok := fb.resolveLocked(name)
+		if !ok {
+			t.Fatalf("expected %s flushed to backend on Close", name)
+		}
+		if got := string(it.data); got != want {
+			t.Fatalf("%s content mismatch: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+type gapAndPageBackend struct {
+	*fakeBackend
+	beforeBatch func()
+	changesPage *spaceapi.ChangesResponse
+	lastAfter   int64
+}
+
+func (g *gapAndPageBackend) Batch(ctx context.Context, branch string, ops []spaceapi.BatchOperation) (*spaceapi.BatchResponse, error) {
+	if g.beforeBatch != nil {
+		fn := g.beforeBatch
+		g.beforeBatch = nil
+		fn()
+	}
+	return g.fakeBackend.Batch(ctx, branch, ops)
+}
+
+func (g *gapAndPageBackend) Changes(ctx context.Context, teamID, workspaceID, spaceID string, after int64, limit int) (*spaceapi.ChangesResponse, error) {
+	g.mu.Lock()
+	g.lastAfter = after
+	page := g.changesPage
+	g.changesPage = nil
+	g.mu.Unlock()
+	if page != nil {
+		return page, nil
+	}
+	return g.fakeBackend.Changes(ctx, teamID, workspaceID, spaceID, after, limit)
+}
+
+func TestPollChangesSameRevisionAndRevisionGap(t *testing.T) {
+	ctx := context.Background()
+	fb := newFakeBackend(true)
+	gb := &gapAndPageBackend{fakeBackend: fb}
+	eng := newTestEngine(t, gb, nil)
+
+	fb.mu.Lock()
+	fb.putLocked("/a.txt", []byte("a-v1"), "text/plain", nil)
+	fb.putLocked("/b.txt", []byte("b-v1"), "text/plain", nil)
+	fb.mu.Unlock()
+
+	if _, err := eng.Readdir(ctx, RootIno); err != nil {
+		t.Fatalf("Readdir: %v", err)
+	}
+
+	var invalidated []string
+	eng.SetInvalidator(func(inv Invalidation) {
+		invalidated = append(invalidated, inv.Name)
+	})
+
+	fb.mu.Lock()
+	a2 := fb.putLocked("/a.txt", []byte("a-v2"), "text/plain", nil)
+	b2 := fb.putLocked("/b.txt", []byte("b-v2"), "text/plain", nil)
+	sharedRev := fb.revision + 1
+	fb.revision = sharedRev
+	gb.changesPage = &spaceapi.ChangesResponse{
+		Revision: sharedRev + 5,
+		HasMore:  true,
+		Changes: []spaceapi.FileSpaceChange{
+			{Revision: sharedRev, Operation: "upsert", ItemID: a2.ID, Item: &a2},
+			{Revision: sharedRev, Operation: "upsert", ItemID: b2.ID, Item: &b2},
+		},
+	}
+	fb.mu.Unlock()
+
+	if err := eng.PollChanges(ctx); err != nil {
+		t.Fatalf("PollChanges shared rev + HasMore: %v", err)
+	}
+	eng.mu.Lock()
+	gotRev := eng.lastRevision
+	eng.mu.Unlock()
+	if gotRev != sharedRev {
+		t.Fatalf("HasMore jumped lastRevision to %d, want %d", gotRev, sharedRev)
+	}
+	if len(invalidated) != 2 {
+		t.Fatalf("expected both same-revision changes applied, got invalidations=%v", invalidated)
+	}
+	if got := string(readAll(t, eng, "a.txt")); got != "a-v2" {
+		t.Fatalf("a.txt = %q, want a-v2", got)
+	}
+	if got := string(readAll(t, eng, "b.txt")); got != "b-v2" {
+		t.Fatalf("b.txt = %q, want b-v2", got)
+	}
+
+	gb.beforeBatch = func() {
+		fb.mu.Lock()
+		fb.putLocked("/remote-gap.txt", []byte("from-remote"), "text/plain", nil)
+		fb.mu.Unlock()
+	}
+	if err := createWriteFsync(ctx, eng, "local.txt", []byte("from-local")); err != nil {
+		t.Fatalf("createWriteFsync local.txt: %v", err)
+	}
+	if err := eng.PollChanges(ctx); err != nil {
+		t.Fatalf("PollChanges after gap: %v", err)
+	}
+	fb.mu.Lock()
+	afterUsed := gb.lastAfter
+	fb.mu.Unlock()
+	if afterUsed != sharedRev {
+		t.Fatalf("PollChanges queried after=%d, want %d (must not skip gap)", afterUsed, sharedRev)
+	}
+	if got := string(readAll(t, eng, "remote-gap.txt")); got != "from-remote" {
+		t.Fatalf("remote-gap.txt = %q, want from-remote", got)
+	}
+}
+
 func cacheState(eng *Engine, name string) (loaded bool) {
 	eng.mu.Lock()
 	defer eng.mu.Unlock()

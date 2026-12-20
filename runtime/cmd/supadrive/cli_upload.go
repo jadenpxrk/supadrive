@@ -196,7 +196,7 @@ func runUploadJob(ctx context.Context, client *spaceapi.Client, deps cliDeps, jo
 	return sum, saveUploadJob(deps, job)
 }
 
-func uploadLocalFile(ctx context.Context, client *spaceapi.Client, localPath, remotePath, branch string, overwrite bool, offset *int64, mkdirs bool) (*spaceapi.CommitResult, int64, error) {
+func uploadLocalFile(ctx context.Context, client driveClient, localPath, remotePath, branch string, overwrite bool, offset *int64, mkdirs bool) (*spaceapi.CommitResult, int64, error) {
 	file, err := os.Open(localPath)
 	if err != nil {
 		return nil, 0, err
@@ -215,12 +215,16 @@ func uploadLocalFile(ctx context.Context, client *spaceapi.Client, localPath, re
 		return writeInline()
 	}
 	mode := "none"
-	keyInfo, err := client.EncryptionKey(ctx)
-	if err != nil && !isEndpointUnsupported(err) {
-		return nil, 0, err
-	}
-	if err == nil && keyInfo.EncryptionMode != "" {
-		mode = keyInfo.EncryptionMode
+	if ec, ok := client.(interface {
+		EncryptionKey(context.Context) (*spaceapi.EncryptionKeyInfo, error)
+	}); ok {
+		keyInfo, err := ec.EncryptionKey(ctx)
+		if err != nil && !isEndpointUnsupported(err) {
+			return nil, 0, err
+		}
+		if err == nil && keyInfo.EncryptionMode != "" {
+			mode = keyInfo.EncryptionMode
+		}
 	}
 	if mode != "none" {
 		return writeInline()

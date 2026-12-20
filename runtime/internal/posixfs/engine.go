@@ -56,6 +56,7 @@ type Options struct {
 	MaxCacheBytes        int64
 	PackBytes            int64
 	KeyID                string
+	RelaxedFsync         bool
 	OnCutoff             func(reason string)
 }
 
@@ -894,7 +895,7 @@ func (e *Engine) ensureDirHydrated(ctx context.Context, dirIno uint64) error {
 	if !ok {
 		return syscall.ENOENT
 	}
-	if maxRev > e.lastRevision {
+	if e.lastRevision == 0 && maxRev > 0 {
 		e.lastRevision = maxRev
 	}
 	remoteKeys := make(map[string]bool, len(allItems))
@@ -1660,6 +1661,13 @@ func (e *Engine) Fsync(ctx context.Context, fhID uint64) error {
 		return syscall.ENOENT
 	}
 	if n.unlinked {
+		e.mu.Unlock()
+		return nil
+	}
+	if e.opts.RelaxedFsync {
+		if n.dirty {
+			e.signalFlushLocked()
+		}
 		e.mu.Unlock()
 		return nil
 	}

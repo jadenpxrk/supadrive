@@ -1,0 +1,37 @@
+services:
+  s3:
+    image: ghcr.io/versity/versitygw:latest
+    environment:
+      BUCKET_NAME: supadrive-s3direct
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p "/data/$${BUCKET_NAME}"
+        exec /usr/local/bin/versitygw --port :9000 --access supadrive --secret supadrive-secret-key --allow-any-region posix /data
+    ports:
+      - "127.0.0.1:19002:9000"
+
+  fuse-client:
+    build:
+      context: ../..
+      dockerfile: scripts/e2e/Dockerfile.fuse
+    depends_on:
+      s3:
+        condition: service_started
+    devices:
+      - "/dev/fuse:/dev/fuse"
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    volumes:
+      - ./s3direct-e2e-suite.sh:/scripts/s3direct-e2e-suite.sh:ro
+    environment:
+      SUPADRIVE_S3_ENDPOINT_URL: http://s3:9000
+      SUPADRIVE_S3_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: supadrive
+      AWS_SECRET_ACCESS_KEY: supadrive-secret-key
+      AWS_REGION: us-east-1
+      S3_BUCKET: supadrive-s3direct

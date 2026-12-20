@@ -567,14 +567,14 @@ func (e *Engine) flushBatch(ctx context.Context, batch []preparedOp) error {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if resp.Revision > e.lastRevision {
+	if resp.Revision == e.lastRevision+1 {
 		e.lastRevision = resp.Revision
 	}
 	for i, res := range resp.Results {
 		if i >= len(apiToBatch) {
 			break
 		}
-		if res.Revision > e.lastRevision {
+		if res.Revision == e.lastRevision+1 {
 			e.lastRevision = res.Revision
 		}
 		e.applyFlushResultLocked(batch[apiToBatch[i]].raw, res.Item)
@@ -652,7 +652,7 @@ func (e *Engine) flushLargePut(ctx context.Context, p preparedOp) error {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if committed.Revision > e.lastRevision {
+	if committed.Revision == e.lastRevision+1 {
 		e.lastRevision = committed.Revision
 	}
 	e.applyFlushResultLocked(p.raw, &committed.Item)
@@ -678,7 +678,7 @@ func (e *Engine) flushLink(ctx context.Context, op dirtyOp) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if res.Revision > e.lastRevision {
+	if res.Revision == e.lastRevision+1 {
 		e.lastRevision = res.Revision
 	}
 	n := e.nodes[op.ino]
@@ -933,9 +933,14 @@ func (e *Engine) PollChanges(ctx context.Context) error {
 		if targetBranch == "" {
 			targetBranch = "main"
 		}
+		startRev := e.lastRevision
+		maxRev := startRev
 		for _, ch := range resp.Changes {
-			if ch.Revision <= e.lastRevision {
+			if ch.Revision <= startRev {
 				continue
+			}
+			if ch.Revision > maxRev {
+				maxRev = ch.Revision
 			}
 			switch ch.Operation {
 			case "upsert":
@@ -947,7 +952,6 @@ func (e *Engine) PollChanges(ctx context.Context) error {
 					chBranch = "main"
 				}
 				if chBranch != targetBranch {
-					e.lastRevision = ch.Revision
 					continue
 				}
 				parentIno := RootIno
@@ -1003,7 +1007,6 @@ func (e *Engine) PollChanges(ctx context.Context) error {
 								break
 							}
 						}
-						e.lastRevision = ch.Revision
 						continue
 					}
 					parentIno := existing.parentIno
@@ -1030,10 +1033,12 @@ func (e *Engine) PollChanges(ctx context.Context) error {
 					invalidations = append(invalidations, Invalidation{Ino: existingIno, ParentIno: parentIno, Name: oldName})
 				}
 			}
-			e.lastRevision = ch.Revision
+		}
+		if maxRev > e.lastRevision {
+			e.lastRevision = maxRev
 		}
 	}
-	if resp.Revision > e.lastRevision {
+	if (resp.SnapshotRequired || !resp.HasMore) && resp.Revision > e.lastRevision {
 		e.lastRevision = resp.Revision
 	}
 	fn := e.onInvalidate
