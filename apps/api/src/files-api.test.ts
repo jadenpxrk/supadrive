@@ -699,3 +699,216 @@ describe.each(["memory", "postgres"] as const)("Phase 2 (%s store)", (kind) => {
     }
   });
 });
+
+describe("Files API hot paths (postgres)", () => {
+  it("avoids fileSpaceSnapshot across main-branch Files API hot paths", async () => {
+    const h = await createHarness("postgres");
+    try {
+      const keyRes = await h.app.request(h.keysPathA, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${h.ownerToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "hot-path-write", access: "write" }),
+      });
+      expect(keyRes.status).toBe(201);
+      const { secret } = await keyRes.json() as { secret: string };
+      const auth = { Authorization: `Bearer ${secret}` };
+      const authWithScope = {
+        ...auth,
+        "X-Supadrive-Team-Id": h.teamID,
+        "X-Supadrive-Workspace-Id": h.workspaceID,
+        "X-Supadrive-File-Space-Id": h.spaceAID,
+      };
+
+      let snapshotCalls = 0;
+      const originalSnapshot = h.store.fileSpaceSnapshot.bind(h.store);
+      h.store.fileSpaceSnapshot = async (input) => {
+        snapshotCalls += 1;
+        return await originalSnapshot(input);
+      };
+
+      const mkdirRes = await h.app.request("/v1/files/mkdir", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "/hot/nested", parents: true }),
+      });
+      expect(mkdirRes.status).toBe(201);
+
+      const mkdirRootRes = await h.app.request("/v1/files/mkdir", {
+        method: "POST",
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "/", parents: true }),
+      });
+      expect(mkdirRootRes.status).toBe(200);
+
+      const putCreateRes = await h.app.request("/v1/files/content?path=/hot/nested/doc.txt&mkdirs=true", {
+        method: "PUT",
+        headers: { ...authWithScope, "Content-Type": "text/plain" },
+        body: "version-one",
+      });
+      expect(putCreateRes.status).toBe(201);
+
+      const putOverwriteRes = await h.app.request("/v1/files/content?path=/hot/nested/doc.txt", {
+        method: "PUT",
+        headers: { ...authWithScope, "Content-Type": "text/plain" },
+        body: "version-two",
+      });
+      expect(putOverwriteRes.status).toBe(200);
+
+      const statRootRes = await h.app.request("/v1/files/stat?path=/", { headers: authWithScope });
+      expect(statRootRes.status).toBe(200);
+      const statFileRes = await h.app.request("/v1/files/stat?path=/hot/nested/doc.txt", { headers: authWithScope });
+      expect(statFileRes.status).toBe(200);
+
+      const statsRes = await h.app.request("/v1/files/stats", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ paths: ["/", "/hot/nested/doc.txt", "/hot/nested/missing.txt"] }),
+      });
+      expect(statsRes.status).toBe(200);
+      const statsBody = await statsRes.json() as { results: Array<{ status: number }> };
+      expect(statsBody.results.map((entry) => entry.status)).toEqual([200, 200, 404]);
+
+      const linkRes = await h.app.request("/v1/files/link", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetPath: "/hot/nested/doc.txt", linkPath: "/hot/nested/doc-link.txt" }),
+      });
+      expect(linkRes.status).toBe(201);
+      const linkBody = await linkRes.json() as { item: { nlink?: number } };
+      expect(linkBody.item.nlink).toBe(2);
+
+      const treeRootRes = await h.app.request("/v1/files/tree?path=/", { headers: authWithScope });
+      expect(treeRootRes.status).toBe(200);
+      const treeNestedRes = await h.app.request("/v1/files/tree?path=/hot/nested", { headers: authWithScope });
+      expect(treeNestedRes.status).toBe(200);
+      const treeNestedBody = await treeNestedRes.json() as { items: Array<{ name: string; nlink?: number }> };
+      expect(treeNestedBody.items.find((item) => item.name === "doc.txt")?.nlink).toBe(2);
+      expect(treeNestedBody.items.find((item) => item.name === "doc-link.txt")?.nlink).toBe(2);
+
+      const getContentRes = await h.app.request("/v1/files/content?path=/hot/nested/doc.txt", { headers: authWithScope });
+      expect(getContentRes.status).toBe(302);
+      expect(getContentRes.headers.get("location")).toContain("https://storage.supadrive.test/");
+
+      const renameRes = await h.app.request("/v1/files/rename", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ fromPath: "/hot/nested/doc-link.txt", toPath: "/hot/nested/doc-renamed.txt" }),
+      });
+      expect(renameRes.status).toBe(200);
+
+      const syncRes = await h.app.request("/v1/files/sync", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(syncRes.status).toBe(200);
+
+      const acquireRes = await h.app.request("/v1/files/locks/acquire", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "/hot/nested/doc.txt", ownerID: "worker-1", lockType: "write" }),
+      });
+      expect(acquireRes.status).toBe(200);
+
+      const listLocksRes = await h.app.request("/v1/files/locks?path=/hot/nested/doc.txt", { headers: authWithScope });
+      expect(listLocksRes.status).toBe(200);
+
+      const releaseRes = await h.app.request("/v1/files/locks/release", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "/hot/nested/doc.txt", ownerID: "worker-1" }),
+      });
+      expect(releaseRes.status).toBe(200);
+
+      const versionsRes = await h.app.request("/v1/files/versions?path=/hot/nested/doc.txt", { headers: authWithScope });
+      expect(versionsRes.status).toBe(200);
+
+      const revertRes = await h.app.request("/v1/files/revert", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "/hot/nested/doc.txt", version: 1 }),
+      });
+      expect(revertRes.status).toBe(200);
+
+      const prepRes = await h.app.request("/v1/files/uploads/prepare", {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "/hot/nested/upload.bin", sizeBytes: 128, contentType: "application/octet-stream" }),
+      });
+      expect(prepRes.status).toBe(201);
+      const prepBody = await prepRes.json() as { uploadID: string; objectKey: string };
+      h.objectStore.uploadedSizes.set(prepBody.objectKey, 128);
+
+      const finalizeRes = await h.app.request(`/v1/files/uploads/${prepBody.uploadID}/finalize`, {
+        method: "POST",
+        headers: { ...authWithScope, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(finalizeRes.status).toBe(200);
+
+      const deleteFileRes = await h.app.request("/v1/files?path=/hot/nested/upload.bin", {
+        method: "DELETE",
+        headers: authWithScope,
+      });
+      expect(deleteFileRes.status).toBe(200);
+
+      const deleteDirRes = await h.app.request("/v1/files?path=/hot&recursive=true", {
+        method: "DELETE",
+        headers: authWithScope,
+      });
+      expect(deleteDirRes.status).toBe(200);
+      const deleteDirBody = await deleteDirRes.json() as { deletedCount: number };
+      expect(deleteDirBody.deletedCount).toBe(4);
+
+      expect(snapshotCalls).toBe(0);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("handles concurrent mkdir -p and PUT ?mkdirs=true into the same new directory without 409", async () => {
+    const h = await createHarness("postgres");
+    try {
+      const headers = { Authorization: `Bearer ${h.ownerToken}`, "X-Supadrive-Team-Id": h.teamID, "X-Supadrive-Workspace-Id": h.workspaceID, "X-Supadrive-File-Space-Id": h.spaceAID };
+      const originalCreate = h.store.createFileSpaceItem.bind(h.store);
+      let injectedMkdirRace = false;
+      let injectedPutRace = false;
+      h.store.createFileSpaceItem = async (input) => {
+        if (!injectedMkdirRace && input.kind === "folder" && input.name === "race") {
+          injectedMkdirRace = true;
+          await originalCreate(input);
+          throw Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505" });
+        }
+        if (!injectedPutRace && input.kind === "folder" && input.name === "sub") {
+          injectedPutRace = true;
+          await originalCreate(input);
+          throw new Error("resource already exists");
+        }
+        return await originalCreate(input);
+      };
+
+      const mkdirRes = await h.app.request("/v1/files/mkdir", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "/race", parents: true }),
+      });
+      expect(mkdirRes.status).toBe(200);
+
+      const putRes = await h.app.request("/v1/files/content?path=/race/sub/a.txt&mkdirs=true", {
+        method: "PUT",
+        headers: { ...headers, "Content-Type": "text/plain" },
+        body: "alpha",
+      });
+      expect(putRes.status).toBe(201);
+      expect(injectedMkdirRace).toBe(true);
+      expect(injectedPutRace).toBe(true);
+
+      const treeRes = await h.app.request("/v1/files/tree?path=/race/sub", { headers });
+      expect(treeRes.status).toBe(200);
+      const tree = await treeRes.json() as { items: Array<{ name: string }> };
+      expect(tree.items.map((item) => item.name)).toEqual(["a.txt"]);
+    } finally {
+      await h.close();
+    }
+  });
+});

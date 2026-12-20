@@ -89,22 +89,40 @@ export function postgresItemMutationHost(
     insertItem: (item, nameKey) => insertFileSpaceItem(client, item, scope.caseSensitive, nameKey),
     updateItem: (item, nameKey) => updateStoredItem(client, item, scope.caseSensitive, nameKey),
     async saveUpload(upload, mode) {
+      const params = [
+        upload.id,
+        scope.fileSpaceID,
+        JSON.stringify(upload),
+        scope.teamID,
+        upload.expiresAt,
+        upload.reservedBytes,
+        upload.item.id,
+      ];
       if (mode === "insert") {
         await client.query(`
-          INSERT INTO supadrive_file_space_uploads (id, file_space_id, upload) VALUES ($1, $2, $3)
-        `, [upload.id, scope.fileSpaceID, JSON.stringify(upload)]);
+          INSERT INTO supadrive_file_space_uploads (id, file_space_id, upload, team_id, expires_at, reserved_bytes, item_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `, params);
         return;
       }
       if (mode === "update") {
         await client.query(`
-          UPDATE supadrive_file_space_uploads SET upload = $3 WHERE id = $1 AND file_space_id = $2
-        `, [upload.id, scope.fileSpaceID, JSON.stringify(upload)]);
+          UPDATE supadrive_file_space_uploads
+          SET upload = $3, team_id = $4, expires_at = $5, reserved_bytes = $6, item_id = $7
+          WHERE id = $1 AND file_space_id = $2
+        `, params);
         return;
       }
       await client.query(`
-        INSERT INTO supadrive_file_space_uploads (id, file_space_id, upload) VALUES ($1, $2, $3)
-        ON CONFLICT (id) DO UPDATE SET upload = EXCLUDED.upload
-      `, [upload.id, scope.fileSpaceID, JSON.stringify(upload)]);
+        INSERT INTO supadrive_file_space_uploads (id, file_space_id, upload, team_id, expires_at, reserved_bytes, item_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (id) DO UPDATE SET
+          upload = EXCLUDED.upload,
+          team_id = EXCLUDED.team_id,
+          expires_at = EXCLUDED.expires_at,
+          reserved_bytes = EXCLUDED.reserved_bytes,
+          item_id = EXCLUDED.item_id
+      `, params);
     },
     async deleteUpload(uploadID) {
       await client.query(`DELETE FROM supadrive_file_space_uploads WHERE id = $1`, [uploadID]);
@@ -183,5 +201,16 @@ export function postgresItemMutationHost(
       insertTombstone(client, scope.fileSpaceID, branchID, itemID, deletedAt, revision),
     deleteTombstone: (branchID, itemID) => deleteTombstone(client, scope.fileSpaceID, branchID, itemID),
     effectiveItems: (branchID) => effectiveItemsForBranch(client, scope.fileSpaceID, branchID),
+    async inodeSiblings(branchID, inodeID) {
+      if (branchID === DEFAULT_BRANCH_ID) {
+        return (await client.query<FileSpaceItemRow>(`
+          SELECT ${fileSpaceItemColumns}
+          FROM supadrive_file_space_items
+          WHERE file_space_id = $1 AND branch_id = $2 AND inode_id = $3 AND deleted_at IS NULL
+        `, [scope.fileSpaceID, branchID, inodeID])).rows.map(fileSpaceItemFromRow);
+      }
+      return (await effectiveItemsForBranch(client, scope.fileSpaceID, branchID))
+        .filter((item) => item.inodeID === inodeID && !item.deletedAt);
+    },
   };
 }

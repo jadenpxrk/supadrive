@@ -4,10 +4,15 @@ import { PostgresDatabase } from "./postgres.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  if (!config.databaseURL) {
+  const migrationURL = config.databaseDirectURL ?? config.databaseURL;
+  if (!migrationURL) {
     throw new Error("DATABASE_URL is required to run API database migrations.");
   }
-  const database = PostgresDatabase.fromConnectionString(config.databaseURL);
+  const database = PostgresDatabase.fromConnectionString(migrationURL, {
+    max: 2,
+    connectionTimeoutMs: config.databasePool?.connectionTimeoutMs,
+    queryTimeoutMs: config.databasePool?.queryTimeoutMs,
+  });
   try {
     const applied = await runMigrations(database);
     console.log(`supadrive api migrations applied=${applied.length}`);

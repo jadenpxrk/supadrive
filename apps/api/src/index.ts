@@ -12,11 +12,17 @@ import { S3FileSpaceObjectStore } from "./storage/s3-file-space-object-store.js"
 import { PostgresAccountStore } from "./store/postgres-account-store.js";
 
 const config = loadConfig();
-const database = config.databaseURL ? PostgresDatabase.fromConnectionString(config.databaseURL) : undefined;
+const database = config.databaseURL
+  ? PostgresDatabase.fromConnectionString(config.databaseURL, {
+      ...config.databasePool,
+      readConnectionStrings: config.databaseReadURLs,
+    })
+  : undefined;
 const store = database ? new PostgresAccountStore(database) : undefined;
 const rateLimiter = database ? new PostgresRequestRateLimiter(database) : undefined;
-const fileSpaceEvents = config.databaseURL && database
-  ? new PostgresFileSpaceEventBroker(config.databaseURL, database)
+const directDatabaseURL = config.databaseDirectURL ?? config.databaseURL;
+const fileSpaceEvents = directDatabaseURL && database
+  ? new PostgresFileSpaceEventBroker(directDatabaseURL, database)
   : undefined;
 const storageCredentials = {
   accessKeyId: config.storage.accessKeyID,
@@ -26,7 +32,20 @@ const storageCredentials = {
 const fileSpaceObjectStore = new S3FileSpaceObjectStore(storageCredentials);
 
 if (database && store) {
-  await runMigrations(database);
+  if (config.databaseDirectURL && config.databaseDirectURL !== config.databaseURL) {
+    const directDatabase = PostgresDatabase.fromConnectionString(config.databaseDirectURL, {
+      max: 2,
+      connectionTimeoutMs: config.databasePool?.connectionTimeoutMs,
+      queryTimeoutMs: config.databasePool?.queryTimeoutMs,
+    });
+    try {
+      await runMigrations(directDatabase);
+    } finally {
+      await directDatabase.close();
+    }
+  } else {
+    await runMigrations(database);
+  }
   await store.rebindHostedStorage(config.storage);
 }
 

@@ -5,10 +5,12 @@ import {
   Stack,
   StackProps,
   Tags,
+  aws_autoscaling as autoscaling,
   aws_budgets as budgets,
   aws_cloudwatch as cloudwatch,
   aws_cloudwatch_actions as cloudwatchActions,
   aws_ec2 as ec2,
+  aws_elasticloadbalancingv2 as elbv2,
   aws_iam as iam,
   aws_kms as kms,
   aws_logs as logs,
@@ -22,12 +24,32 @@ import { Construct } from "constructs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+export type SupadriveDatabaseScalingProps = {
+  instanceType?: string;
+  multiAz?: boolean;
+  rdsProxy?: boolean;
+  readReplicaCount?: number;
+  readReplicaInstanceType?: string;
+  poolMax?: number;
+  readPoolMax?: number;
+};
+
+export type SupadriveApiScalingProps = {
+  minCapacity: number;
+  maxCapacity: number;
+  certificateArn: string;
+  instanceType?: string;
+  targetCpuUtilizationPercent?: number;
+};
+
 export type SupadriveStagingStackProps = StackProps & {
   alertEmail: string;
   allowedLoginEmails: string[];
   domainName: string;
   allowLegacyStorageUploads?: boolean;
   byoStorageRoleArns?: string[];
+  databaseScaling?: SupadriveDatabaseScalingProps;
+  apiScaling?: SupadriveApiScalingProps;
 };
 
 const databaseName = "supadrive";
@@ -57,6 +79,32 @@ export class SupadriveStagingStack extends Stack {
     if (invalidRoleArn !== undefined) {
       throw new Error(`Invalid BYO storage role ARN: ${invalidRoleArn}`);
     }
+    const databaseScaling = props.databaseScaling;
+    const readReplicaCount = databaseScaling?.readReplicaCount ?? 0;
+    if (
+      databaseScaling?.readReplicaCount !== undefined
+      && (!Number.isInteger(databaseScaling.readReplicaCount) || databaseScaling.readReplicaCount < 0 || databaseScaling.readReplicaCount > 5)
+    ) {
+      throw new Error(`Invalid readReplicaCount: ${databaseScaling.readReplicaCount}`);
+    }
+    if (databaseScaling?.poolMax !== undefined && (!Number.isInteger(databaseScaling.poolMax) || databaseScaling.poolMax <= 0)) {
+      throw new Error(`Invalid poolMax: ${databaseScaling.poolMax}`);
+    }
+    if (databaseScaling?.readPoolMax !== undefined && (!Number.isInteger(databaseScaling.readPoolMax) || databaseScaling.readPoolMax <= 0)) {
+      throw new Error(`Invalid readPoolMax: ${databaseScaling.readPoolMax}`);
+    }
+    const apiScaling = props.apiScaling;
+    if (apiScaling !== undefined) {
+      if (!Number.isInteger(apiScaling.minCapacity) || apiScaling.minCapacity < 1) {
+        throw new Error(`Invalid apiScaling.minCapacity: ${apiScaling.minCapacity}`);
+      }
+      if (!Number.isInteger(apiScaling.maxCapacity) || apiScaling.maxCapacity < apiScaling.minCapacity) {
+        throw new Error(`Invalid apiScaling.maxCapacity: ${apiScaling.maxCapacity}`);
+      }
+      if (!/^arn:aws[a-z-]*:acm:[a-z0-9-]+:\d{12}:certificate\/.+$/.test(apiScaling.certificateArn)) {
+        throw new Error(`Invalid apiScaling.certificateArn: ${apiScaling.certificateArn}`);
+      }
+    }
     const allowedLoginEmails = props.allowedLoginEmails.map((email) => email.toLowerCase()).join(",");
 
     Tags.of(this).add("Project", "Supadrive");
@@ -80,13 +128,31 @@ export class SupadriveStagingStack extends Stack {
       ],
     });
 
+    const albSecurityGroup = apiScaling
+      ? new ec2.SecurityGroup(this, "AlbSecurityGroup", {
+          vpc,
+          description: "Public HTTP and HTTPS access to the Supadrive staging ALB",
+          allowAllOutbound: true,
+        })
+      : undefined;
+    if (albSecurityGroup) {
+      albSecurityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), "Supadrive staging HTTP redirect");
+      albSecurityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), "Supadrive staging HTTPS");
+    }
+
     const apiSecurityGroup = new ec2.SecurityGroup(this, "ApiSecurityGroup", {
       vpc,
-      description: "Public HTTPS access to the Supadrive staging API",
+      description: apiScaling
+        ? "Load balancer access to the Supadrive staging API"
+        : "Public HTTPS access to the Supadrive staging API",
       allowAllOutbound: true,
     });
-    apiSecurityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), "Caddy HTTP challenge");
-    apiSecurityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), "Supadrive staging HTTPS");
+    if (albSecurityGroup) {
+      apiSecurityGroup.addIngressRule(albSecurityGroup, ec2.Port.tcp(8080), "Supadrive staging ALB");
+    } else {
+      apiSecurityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), "Caddy HTTP challenge");
+      apiSecurityGroup.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), "Supadrive staging HTTPS");
+    }
 
     const databaseSecurityGroup = new ec2.SecurityGroup(this, "DatabaseSecurityGroup", {
       vpc,
@@ -95,6 +161,7 @@ export class SupadriveStagingStack extends Stack {
     });
     databaseSecurityGroup.addIngressRule(apiSecurityGroup, ec2.Port.tcp(5432), "Supadrive staging API");
 
+    const databaseInstanceType = new ec2.InstanceType(databaseScaling?.instanceType ?? "t4g.micro");
     const database = new rds.DatabaseInstance(this, "Database", {
       engine: rds.DatabaseInstanceEngine.postgres({
         version: rds.PostgresEngineVersion.VER_16,
@@ -104,12 +171,12 @@ export class SupadriveStagingStack extends Stack {
       securityGroups: [databaseSecurityGroup],
       credentials: rds.Credentials.fromGeneratedSecret("supadrive"),
       databaseName,
-      instanceType: new ec2.InstanceType("t4g.micro"),
+      instanceType: databaseInstanceType,
       allocatedStorage: 20,
       maxAllocatedStorage: 100,
       storageType: rds.StorageType.GP3,
       storageEncrypted: true,
-      multiAz: false,
+      multiAz: databaseScaling?.multiAz ?? false,
       publiclyAccessible: false,
       backupRetention: Duration.days(7),
       autoMinorVersionUpgrade: true,
@@ -117,6 +184,53 @@ export class SupadriveStagingStack extends Stack {
       removalPolicy: RemovalPolicy.SNAPSHOT,
     });
     database.secret?.applyRemovalPolicy(RemovalPolicy.RETAIN);
+
+    let databaseProxy: rds.DatabaseProxy | undefined;
+    if (databaseScaling?.rdsProxy === true) {
+      if (!database.secret) {
+        throw new Error("Database secret is required when RDS Proxy is enabled");
+      }
+      const proxySecurityGroup = new ec2.SecurityGroup(this, "DatabaseProxySecurityGroup", {
+        vpc,
+        description: "PostgreSQL proxy access from the Supadrive staging API only",
+        allowAllOutbound: false,
+      });
+      proxySecurityGroup.addIngressRule(apiSecurityGroup, ec2.Port.tcp(5432), "Supadrive staging API");
+      proxySecurityGroup.addEgressRule(databaseSecurityGroup, ec2.Port.tcp(5432), "Supadrive staging PostgreSQL");
+      databaseSecurityGroup.addIngressRule(proxySecurityGroup, ec2.Port.tcp(5432), "Supadrive staging RDS Proxy");
+      databaseProxy = new rds.DatabaseProxy(this, "DatabaseProxy", {
+        proxyTarget: rds.ProxyTarget.fromInstance(database),
+        secrets: [database.secret],
+        vpc,
+        vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+        requireTLS: true,
+        iamAuth: false,
+        securityGroups: [proxySecurityGroup],
+      });
+    }
+
+    const readReplicas: rds.DatabaseInstanceReadReplica[] = [];
+    if (readReplicaCount > 0) {
+      const readReplicaInstanceType = new ec2.InstanceType(
+        databaseScaling?.readReplicaInstanceType ?? databaseScaling?.instanceType ?? "t4g.micro",
+      );
+      for (let index = 1; index <= readReplicaCount; index += 1) {
+        readReplicas.push(
+          new rds.DatabaseInstanceReadReplica(this, `DatabaseReadReplica${index}`, {
+            sourceDatabaseInstance: database,
+            instanceType: readReplicaInstanceType,
+            vpc,
+            vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+            securityGroups: [databaseSecurityGroup],
+            publiclyAccessible: false,
+            storageEncrypted: true,
+            autoMinorVersionUpgrade: true,
+            deletionProtection: false,
+            removalPolicy: RemovalPolicy.DESTROY,
+          }),
+        );
+      }
+    }
 
     const applicationSecret = new secretsmanager.Secret(this, "ApplicationSecret", {
       description: "Supadrive staging API session, email, and Cloudflare R2 secrets",
@@ -228,54 +342,7 @@ export class SupadriveStagingStack extends Stack {
       }));
     }
 
-    const apiInstance = new ec2.Instance(this, "ApiInstance", {
-      vpc,
-      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
-      securityGroup: apiSecurityGroup,
-      role: apiRole,
-      instanceType: new ec2.InstanceType("t3.small"),
-      machineImage: ec2.MachineImage.latestAmazonLinux2023(),
-      requireImdsv2: true,
-      userDataCausesReplacement: true,
-      blockDevices: [
-        {
-          deviceName: "/dev/xvda",
-          volume: ec2.BlockDeviceVolume.ebs(20, {
-            deleteOnTermination: true,
-            encrypted: true,
-            volumeType: ec2.EbsDeviceVolumeType.GP3,
-          }),
-        },
-      ],
-    });
-
     const alarmAction = new cloudwatchActions.SnsAction(alarmTopic);
-    const statusCheckAlarm = new cloudwatch.Alarm(this, "ApiStatusCheckAlarm", {
-      metric: new cloudwatch.Metric({
-        namespace: "AWS/EC2",
-        metricName: "StatusCheckFailed",
-        dimensionsMap: { InstanceId: apiInstance.instanceId },
-        period: Duration.minutes(1),
-        statistic: "Maximum",
-      }),
-      threshold: 1,
-      evaluationPeriods: 2,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    });
-    statusCheckAlarm.addAlarmAction(alarmAction);
-    const apiCpuAlarm = new cloudwatch.Alarm(this, "ApiCpuAlarm", {
-      metric: new cloudwatch.Metric({
-        namespace: "AWS/EC2",
-        metricName: "CPUUtilization",
-        dimensionsMap: { InstanceId: apiInstance.instanceId },
-        period: Duration.minutes(5),
-        statistic: "Average",
-      }),
-      threshold: 85,
-      evaluationPeriods: 3,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    });
-    apiCpuAlarm.addAlarmAction(alarmAction);
     const databaseCpuAlarm = new cloudwatch.Alarm(this, "DatabaseCpuAlarm", {
       metric: database.metricCPUUtilization({ period: Duration.minutes(5) }),
       threshold: 85,
@@ -292,6 +359,40 @@ export class SupadriveStagingStack extends Stack {
     });
     databaseStorageAlarm.addAlarmAction(alarmAction);
 
+    const databaseDsn = (host: string) =>
+      `postgresql://$database_user:$database_password@${host}:$database_port/${databaseName}?sslmode=verify-full&sslrootcert=${rdsCertificateBundlePath}`;
+    const databaseUrlHost = databaseProxy ? databaseProxy.endpoint : "$database_host";
+    const extraDatabaseSetupBlock = [
+      ...(databaseProxy ? [`database_direct_url="${databaseDsn("$database_host")}"`] : []),
+      ...(readReplicas.length > 0
+        ? [`database_read_url="${readReplicas.map((replica) => databaseDsn(replica.dbInstanceEndpointAddress)).join(",")}"`]
+        : []),
+    ].map((line) => `\n${line}`).join("");
+    const extraDatabaseEnvBlock = [
+      ...(databaseProxy ? ["  printf 'DATABASE_DIRECT_URL=%s\\n' \"$database_direct_url\""] : []),
+      ...(readReplicas.length > 0 ? ["  printf 'DATABASE_READ_URL=%s\\n' \"$database_read_url\""] : []),
+      ...(databaseScaling?.poolMax !== undefined ? [`  echo 'DATABASE_POOL_MAX=${databaseScaling.poolMax}'`] : []),
+      ...(databaseScaling?.readPoolMax !== undefined ? [`  echo 'DATABASE_READ_POOL_MAX=${databaseScaling.readPoolMax}'`] : []),
+    ].map((line) => `\n${line}`).join("");
+    const masterKeySetup = apiScaling
+      ? `if [[ -z "$master_key_base64" ]]; then
+  echo "SUPADRIVE_MASTER_KEY_BASE64 is required in the application secret when apiScaling is enabled." >&2
+  exit 1
+fi`
+      : `if [[ -z "$master_key_base64" ]]; then
+  if [[ ! -s "$MASTER_KEY_FILE" ]]; then
+    (umask 077 && head -c 32 /dev/urandom | base64 -w0 > "$MASTER_KEY_FILE")
+  fi
+  chmod 600 "$MASTER_KEY_FILE"
+  master_key_base64="$(cat "$MASTER_KEY_FILE")"
+fi`;
+    const apiPublishAddress = apiScaling ? "0.0.0.0:8080:8080" : "127.0.0.1:8080:8080";
+    const caddyStartBlock = apiScaling
+      ? ""
+      : `\n\ndocker pull '${caddyImage}'
+docker rm -f supadrive-caddy 2>/dev/null || true
+docker run --detach --name supadrive-caddy --restart unless-stopped --network host --volume /opt/supadrive/Caddyfile:/etc/caddy/Caddyfile:ro --volume supadrive-caddy-data:/data --volume supadrive-caddy-config:/config '${caddyImage}'`;
+
     const startScript = `#!/usr/bin/env bash
 set -euo pipefail
 
@@ -300,8 +401,7 @@ API_IMAGE_URI='${apiImage.imageUri}'
 DATABASE_SECRET_ID='${database.secret?.secretArn}'
 APPLICATION_SECRET_ID='${applicationSecret.secretArn}'
 ENV_FILE='/opt/supadrive/api.env'
-KMS_KEY_ARN='${envelopeKey.keyArn}'
-MASTER_KEY_FILE='${masterKeyPath}'
+KMS_KEY_ARN='${envelopeKey.keyArn}'${apiScaling ? "" : `\nMASTER_KEY_FILE='${masterKeyPath}'`}
 
 database_secret_json="$(aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$DATABASE_SECRET_ID" --query SecretString --output text)"
 application_secret_json="$(aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$APPLICATION_SECRET_ID" --query SecretString --output text)"
@@ -321,14 +421,8 @@ storage_endpoint_url="$(jq -r '.SUPADRIVE_STORAGE_ENDPOINT_URL // empty' <<<"$ap
 storage_access_key_id="$(jq -r '.SUPADRIVE_STORAGE_ACCESS_KEY_ID // empty' <<<"$application_secret_json")"
 storage_secret_access_key="$(jq -r '.SUPADRIVE_STORAGE_SECRET_ACCESS_KEY // empty' <<<"$application_secret_json")"
 master_key_base64="$(jq -r '.SUPADRIVE_MASTER_KEY_BASE64 // empty' <<<"$application_secret_json")"
-if [[ -z "$master_key_base64" ]]; then
-  if [[ ! -s "$MASTER_KEY_FILE" ]]; then
-    (umask 077 && head -c 32 /dev/urandom | base64 -w0 > "$MASTER_KEY_FILE")
-  fi
-  chmod 600 "$MASTER_KEY_FILE"
-  master_key_base64="$(cat "$MASTER_KEY_FILE")"
-fi
-database_url="postgresql://$database_user:$database_password@$database_host:$database_port/${databaseName}?sslmode=verify-full&sslrootcert=${rdsCertificateBundlePath}"
+${masterKeySetup}
+database_url="${databaseDsn(databaseUrlHost)}"${extraDatabaseSetupBlock}
 
 if [[ -z "$storage_bucket" || -z "$storage_endpoint_url" || -z "$storage_access_key_id" || -z "$storage_secret_access_key" ]]; then
   echo "Hosted storage is Cloudflare R2. Set SUPADRIVE_STORAGE_BUCKET, SUPADRIVE_STORAGE_ENDPOINT_URL, SUPADRIVE_STORAGE_ACCESS_KEY_ID, and SUPADRIVE_STORAGE_SECRET_ACCESS_KEY in the application secret." >&2
@@ -347,7 +441,7 @@ umask 077
   printf 'AWS_REGION=%s\\n' "$AWS_REGION"
   printf 'AWS_KMS_KEY_ARN=%s\\n' "$KMS_KEY_ARN"
   printf 'SUPADRIVE_MASTER_KEY_BASE64=%s\\n' "$master_key_base64"
-  printf 'DATABASE_URL=%s\\n' "$database_url"
+  printf 'DATABASE_URL=%s\\n' "$database_url"${extraDatabaseEnvBlock}
   printf 'SESSION_SECRET=%s\\n' "$session_secret"
   printf 'EMAIL_PROVIDER_API_KEY=%s\\n' "$email_provider_api_key"
   if [[ -n "$apns_key_id" ]]; then printf 'SUPADRIVE_APNS_KEY_ID=%s\\n' "$apns_key_id"; fi
@@ -374,11 +468,7 @@ docker pull "$API_IMAGE_URI"
 docker logout "$registry"
 
 docker rm -f supadrive-api 2>/dev/null || true
-docker run --detach --name supadrive-api --restart unless-stopped --env-file "$ENV_FILE" --publish 127.0.0.1:8080:8080 --volume '${rdsCertificateBundlePath}:${rdsCertificateBundlePath}:ro' "$API_IMAGE_URI"
-
-docker pull '${caddyImage}'
-docker rm -f supadrive-caddy 2>/dev/null || true
-docker run --detach --name supadrive-caddy --restart unless-stopped --network host --volume /opt/supadrive/Caddyfile:/etc/caddy/Caddyfile:ro --volume supadrive-caddy-data:/data --volume supadrive-caddy-config:/config '${caddyImage}'`;
+docker run --detach --name supadrive-api --restart unless-stopped --env-file "$ENV_FILE" --publish ${apiPublishAddress} --volume '${rdsCertificateBundlePath}:${rdsCertificateBundlePath}:ro' "$API_IMAGE_URI"${caddyStartBlock}`;
 
     const serviceUnit = `[Unit]
 Description=Supadrive staging API containers
@@ -390,19 +480,22 @@ Requires=docker.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/supadrive-start
-ExecStop=/usr/bin/docker stop supadrive-caddy supadrive-api
+ExecStop=/usr/bin/docker stop ${apiScaling ? "supadrive-api" : "supadrive-caddy supadrive-api"}
 
 [Install]
 WantedBy=multi-user.target`;
 
-    apiInstance.userData.addCommands(
+    const userDataCommands = [
       "set -euo pipefail",
       "dnf install -y amazon-cloudwatch-agent docker jq",
       "systemctl enable --now docker",
       "install -d -m 0750 /opt/supadrive",
       `curl --fail --silent --show-error --location '${rdsCertificateBundleUrl}' --output '${rdsCertificateBundlePath}'`,
       `chmod 0644 '${rdsCertificateBundlePath}'`,
-      `cat > /opt/supadrive/Caddyfile <<'CADDYFILE'
+      ...(apiScaling
+        ? []
+        : [
+            `cat > /opt/supadrive/Caddyfile <<'CADDYFILE'
 ${props.domainName} {
   log
   header {
@@ -414,6 +507,7 @@ ${props.domainName} {
   reverse_proxy 127.0.0.1:8080
 }
 CADDYFILE`,
+          ]),
       `cat > /opt/supadrive/cloudwatch-agent.json <<'CLOUDWATCH_CONFIG'
 {
   "agent": {
@@ -446,25 +540,166 @@ ${serviceUnit}
 SERVICE_UNIT`,
       "systemctl daemon-reload",
       "systemctl enable --now supadrive.service",
-    );
-
-    const elasticIp = new ec2.CfnEIP(this, "ApiElasticIp", {
-      domain: "vpc",
-    });
-    new ec2.CfnEIPAssociation(this, "ApiElasticIpAssociation", {
-      allocationId: elasticIp.attrAllocationId,
-      instanceId: apiInstance.instanceId,
-    });
+    ];
 
     new CfnOutput(this, "ApiDomainName", {
       value: props.domainName,
     });
-    new CfnOutput(this, "ApiElasticIpAddress", {
-      value: elasticIp.ref,
-    });
-    new CfnOutput(this, "ApiInstanceId", {
-      value: apiInstance.instanceId,
-    });
+
+    const blockDevices: ec2.BlockDevice[] = [
+      {
+        deviceName: "/dev/xvda",
+        volume: ec2.BlockDeviceVolume.ebs(20, {
+          deleteOnTermination: true,
+          encrypted: true,
+          volumeType: ec2.EbsDeviceVolumeType.GP3,
+        }),
+      },
+    ];
+
+    if (apiScaling && albSecurityGroup) {
+      const loadBalancer = new elbv2.ApplicationLoadBalancer(this, "ApiLoadBalancer", {
+        vpc,
+        internetFacing: true,
+        securityGroup: albSecurityGroup,
+        vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      });
+      const targetGroup = new elbv2.ApplicationTargetGroup(this, "ApiTargetGroup", {
+        vpc,
+        port: 8080,
+        protocol: elbv2.ApplicationProtocol.HTTP,
+        targetType: elbv2.TargetType.INSTANCE,
+        deregistrationDelay: Duration.seconds(30),
+        healthCheck: {
+          path: "/readyz",
+          interval: Duration.seconds(15),
+          healthyHttpCodes: "200",
+        },
+      });
+      loadBalancer.addListener("ApiHttpListener", {
+        port: 80,
+        protocol: elbv2.ApplicationProtocol.HTTP,
+        open: false,
+        defaultAction: elbv2.ListenerAction.redirect({
+          protocol: "HTTPS",
+          port: "443",
+          permanent: true,
+        }),
+      });
+      loadBalancer.addListener("ApiHttpsListener", {
+        port: 443,
+        protocol: elbv2.ApplicationProtocol.HTTPS,
+        open: false,
+        certificates: [elbv2.ListenerCertificate.fromArn(apiScaling.certificateArn)],
+        defaultTargetGroups: [targetGroup],
+      });
+
+      const userData = ec2.UserData.forLinux();
+      userData.addCommands(...userDataCommands);
+
+      const launchTemplate = new ec2.LaunchTemplate(this, "ApiLaunchTemplate", {
+        role: apiRole,
+        securityGroup: apiSecurityGroup,
+        instanceType: new ec2.InstanceType(apiScaling.instanceType ?? "t3.small"),
+        machineImage: ec2.MachineImage.latestAmazonLinux2023(),
+        requireImdsv2: true,
+        userData,
+        blockDevices,
+      });
+
+      const autoScalingGroup = new autoscaling.AutoScalingGroup(this, "ApiAutoScalingGroup", {
+        vpc,
+        vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+        launchTemplate,
+        minCapacity: apiScaling.minCapacity,
+        maxCapacity: apiScaling.maxCapacity,
+      });
+      autoScalingGroup.attachToApplicationTargetGroup(targetGroup);
+      autoScalingGroup.scaleOnCpuUtilization("ApiCpuScaling", {
+        targetUtilizationPercent: apiScaling.targetCpuUtilizationPercent ?? 70,
+      });
+
+      const unhealthyHostAlarm = new cloudwatch.Alarm(this, "ApiUnhealthyHostAlarm", {
+        metric: targetGroup.metrics.unhealthyHostCount({
+          period: Duration.minutes(1),
+          statistic: "Maximum",
+        }),
+        threshold: 1,
+        evaluationPeriods: 2,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      unhealthyHostAlarm.addAlarmAction(alarmAction);
+
+      new CfnOutput(this, "ApiLoadBalancerDnsName", {
+        value: loadBalancer.loadBalancerDnsName,
+      });
+    } else {
+      const apiInstance = new ec2.Instance(this, "ApiInstance", {
+        vpc,
+        vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+        securityGroup: apiSecurityGroup,
+        role: apiRole,
+        instanceType: new ec2.InstanceType("t3.small"),
+        machineImage: ec2.MachineImage.latestAmazonLinux2023(),
+        requireImdsv2: true,
+        userDataCausesReplacement: true,
+        blockDevices,
+      });
+      apiInstance.userData.addCommands(...userDataCommands);
+
+      const statusCheckAlarm = new cloudwatch.Alarm(this, "ApiStatusCheckAlarm", {
+        metric: new cloudwatch.Metric({
+          namespace: "AWS/EC2",
+          metricName: "StatusCheckFailed",
+          dimensionsMap: { InstanceId: apiInstance.instanceId },
+          period: Duration.minutes(1),
+          statistic: "Maximum",
+        }),
+        threshold: 1,
+        evaluationPeriods: 2,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      statusCheckAlarm.addAlarmAction(alarmAction);
+      const apiCpuAlarm = new cloudwatch.Alarm(this, "ApiCpuAlarm", {
+        metric: new cloudwatch.Metric({
+          namespace: "AWS/EC2",
+          metricName: "CPUUtilization",
+          dimensionsMap: { InstanceId: apiInstance.instanceId },
+          period: Duration.minutes(5),
+          statistic: "Average",
+        }),
+        threshold: 85,
+        evaluationPeriods: 3,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      apiCpuAlarm.addAlarmAction(alarmAction);
+
+      const elasticIp = new ec2.CfnEIP(this, "ApiElasticIp", {
+        domain: "vpc",
+      });
+      new ec2.CfnEIPAssociation(this, "ApiElasticIpAssociation", {
+        allocationId: elasticIp.attrAllocationId,
+        instanceId: apiInstance.instanceId,
+      });
+
+      new CfnOutput(this, "ApiElasticIpAddress", {
+        value: elasticIp.ref,
+      });
+      new CfnOutput(this, "ApiInstanceId", {
+        value: apiInstance.instanceId,
+      });
+    }
+
+    if (databaseProxy) {
+      new CfnOutput(this, "DatabaseProxyEndpoint", {
+        value: databaseProxy.endpoint,
+      });
+    }
+    if (readReplicas.length > 0) {
+      new CfnOutput(this, "DatabaseReadReplicaEndpoints", {
+        value: readReplicas.map((replica) => replica.dbInstanceEndpointAddress).join(","),
+      });
+    }
     new CfnOutput(this, "ApplicationSecretName", {
       value: applicationSecret.secretName,
     });

@@ -35,7 +35,7 @@ import { bootstrapFileSpace, fileSpaceScope, mutationFingerprint, resolveFileSpa
 import { jsonError } from "./errors.js";
 
 export type FilesTarget = {
-  scope: ReturnType<typeof fileSpaceScope> & { branchID: string };
+  scope: ReturnType<typeof fileSpaceScope> & { branchID: string; resolvedContext?: StorageGrantContext };
   branchID: string;
   grantContext: StorageGrantContext;
   deviceID: string;
@@ -133,31 +133,38 @@ export async function resolveFilesTarget(
   let teamID: string;
   let workspaceID: string;
   let fileSpaceID: string;
-  let branchID: string;
+  let branchID: string | undefined;
 
   if (isAccessKeyToken(token)) {
-    const key = await ctx.store.resolveAccessKey({ token, now: currentTime, storage: ctx.config.storage });
-    if (
-      (headerTeamID && headerTeamID !== key.teamID)
-      || (headerWorkspaceID && headerWorkspaceID !== key.workspaceID)
-      || (headerFileSpaceID && key.fileSpaceID !== null && headerFileSpaceID !== key.fileSpaceID)
-    ) {
-      throw new Error("forbidden");
+    if (headerTeamID && headerWorkspaceID && headerFileSpaceID) {
+      teamID = headerTeamID;
+      workspaceID = headerWorkspaceID;
+      fileSpaceID = headerFileSpaceID;
+      branchID = requestedBranch;
+    } else {
+      const key = await ctx.store.resolveAccessKey({ token, now: currentTime, storage: ctx.config.storage });
+      if (
+        (headerTeamID && headerTeamID !== key.teamID)
+        || (headerWorkspaceID && headerWorkspaceID !== key.workspaceID)
+        || (headerFileSpaceID && key.fileSpaceID !== null && headerFileSpaceID !== key.fileSpaceID)
+      ) {
+        throw new Error("forbidden");
+      }
+      const keyFileSpaceID = key.fileSpaceID ?? headerFileSpaceID;
+      if (!keyFileSpaceID) {
+        return context.json({ error: "missing filespace scope", code: "missing_scope", effect: "None" }, 400);
+      }
+      if (requestedBranch !== undefined && key.branchID !== null && requestedBranch !== key.branchID) {
+        throw new Error("forbidden");
+      }
+      if (minAccess === "write" && key.access !== "write") {
+        throw new Error("forbidden");
+      }
+      teamID = key.teamID;
+      workspaceID = key.workspaceID;
+      fileSpaceID = keyFileSpaceID;
+      branchID = requestedBranch ?? key.branchID ?? DEFAULT_BRANCH_ID;
     }
-    const keyFileSpaceID = key.fileSpaceID ?? headerFileSpaceID;
-    if (!keyFileSpaceID) {
-      return context.json({ error: "missing filespace scope", code: "missing_scope", effect: "None" }, 400);
-    }
-    if (requestedBranch !== undefined && key.branchID !== null && requestedBranch !== key.branchID) {
-      throw new Error("forbidden");
-    }
-    if (minAccess === "write" && key.access !== "write") {
-      throw new Error("forbidden");
-    }
-    teamID = key.teamID;
-    workspaceID = key.workspaceID;
-    fileSpaceID = keyFileSpaceID;
-    branchID = requestedBranch ?? key.branchID ?? DEFAULT_BRANCH_ID;
   } else {
     if (!headerTeamID && headerWorkspaceID) {
       headerTeamID = (await ctx.store.workspaceByIDRecord(headerWorkspaceID))?.teamID;
@@ -179,15 +186,20 @@ export async function resolveFilesTarget(
     now: currentTime,
     storage: ctx.config.storage,
     minAccess,
-    branchID,
+    branchID: branchID ?? DEFAULT_BRANCH_ID,
   };
-  const grantContext = await ctx.store.storageGrantContext(scope);
+  const grantContext = await ctx.store.storageGrantContext(
+    branchID === undefined ? { ...scope, branchID: undefined } : scope,
+  );
   if (grantContext.fileSpace.purgeAt) {
     throw new Error("filespace not found");
   }
+  const resolvedBranchID = branchID ?? grantContext.accessKeyBranchID ?? DEFAULT_BRANCH_ID;
+  scope.branchID = resolvedBranchID;
+  scope.resolvedContext = grantContext;
   return {
     scope,
-    branchID,
+    branchID: resolvedBranchID,
     grantContext,
     deviceID: grantContext.appConfig.deviceID ?? "files-api",
   };
@@ -198,21 +210,34 @@ async function ensureFolders(
   target: FilesTarget,
   segments: string[],
   options: { parents: boolean; mode?: number; createLeaf: boolean; nameKey?: string },
-): Promise<{ folderID: string | null; item: FileSpaceItem | null; revision: number; created: boolean }> {
-  const snapshot = await ctx.store.fileSpaceSnapshot({ ...target.scope, branchID: target.branchID });
-  const caseSensitive = Boolean(target.grantContext.fileSpace.caseSensitive);
-  const index = buildChildIndex(snapshot.items, caseSensitive);
-  let revision = snapshot.revision;
+): Promise<{ folderID: string | null; item: FileSpaceItem | null; leafItem: FileSpaceItem | null; revision: number; created: boolean }> {
+  const limit = options.createLeaf ? segments.length : Math.max(0, segments.length - 1);
+  const paths: string[][] = [];
+  for (let i = 1; i <= limit; i += 1) {
+    paths.push(segments.slice(0, i));
+  }
+  const includeLeaf = !options.createLeaf && segments.length > 0;
+  if (includeLeaf) {
+    paths.push(segments);
+  }
+  if (paths.length === 0) {
+    const state = await ctx.store.fileSpaceBootstrapState(target.scope);
+    return { folderID: null, item: null, leafItem: null, revision: state.revision, created: false };
+  }
+  const resolved = await ctx.store.resolveFileSpacePaths({
+    ...target.scope,
+    branchID: target.branchID,
+    paths,
+  });
+  let revision = resolved.revision;
   let parentID: string | null = null;
   let lastItem: FileSpaceItem | null = null;
   let created = false;
 
-  const limit = options.createLeaf ? segments.length : Math.max(0, segments.length - 1);
   for (let i = 0; i < limit; i += 1) {
     const segment = segments[i]!;
     const isLeaf = options.createLeaf && i === segments.length - 1;
-    const key = `${parentID ?? ""}\0${itemNameKey(segment, caseSensitive)}`;
-    const existing = index.get(key);
+    const existing = resolved.items[i] ?? null;
     if (existing) {
       if (existing.kind !== "folder") {
         throw new Error(isLeaf ? "resource already exists" : "path is not a directory");
@@ -229,33 +254,56 @@ async function ensureFolders(
     }
     const idempotencyKey = `files-api-mkdir-${randomUUID()}`;
     const payload = { branchID: target.branchID, parentItemID: parentID, name: segment, mode: isLeaf ? options.mode : undefined };
-    const result = await ctx.store.createFileSpaceItem({
-      ...target.scope,
-      deviceID: target.deviceID,
-      idempotencyKey,
-      baseRevision: revision,
-      ignoreBaseRevision: true,
-      kind: "folder",
-      branchID: target.branchID,
-      parentItemID: parentID,
-      name: segment,
-      ...(isLeaf && options.nameKey !== undefined ? { nameKey: options.nameKey } : {}),
-      ...(isLeaf && options.mode !== undefined ? { mode: options.mode } : {}),
-      modifiedAt: ctx.now().toISOString(),
-      objectPrefix: target.grantContext.appConfig.objectPrefix!,
-      requestFingerprint: mutationFingerprint("create-item", target.deviceID, target.scope.fileSpaceID, payload),
-    });
-    if (result.status !== "committed") {
-      throw new Error("unexpected upload state");
+    try {
+      const result = await ctx.store.createFileSpaceItem({
+        ...target.scope,
+        deviceID: target.deviceID,
+        idempotencyKey,
+        baseRevision: revision,
+        ignoreBaseRevision: true,
+        kind: "folder",
+        branchID: target.branchID,
+        parentItemID: parentID,
+        name: segment,
+        ...(isLeaf && options.nameKey !== undefined ? { nameKey: options.nameKey } : {}),
+        ...(isLeaf && options.mode !== undefined ? { mode: options.mode } : {}),
+        modifiedAt: ctx.now().toISOString(),
+        objectPrefix: target.grantContext.appConfig.objectPrefix!,
+        requestFingerprint: mutationFingerprint("create-item", target.deviceID, target.scope.fileSpaceID, payload),
+      });
+      if (result.status !== "committed") {
+        throw new Error("unexpected upload state");
+      }
+      revision = result.revision;
+      parentID = result.item.id;
+      lastItem = result.item;
+      created = true;
+    } catch (error) {
+      const isConflict = (error instanceof Error && error.message.includes("already exists"))
+        || (typeof error === "object" && error !== null && "code" in error && error.code === "23505");
+      if (!options.parents || !isConflict) {
+        throw error;
+      }
+      const raced = await ctx.store.resolveFileSpacePaths({
+        ...target.scope,
+        branchID: target.branchID,
+        paths: [segments.slice(0, i + 1)],
+      });
+      const winner = raced.items[0];
+      if (!winner) {
+        throw error;
+      }
+      if (winner.kind !== "folder") {
+        throw new Error(isLeaf ? "resource already exists" : "path is not a directory");
+      }
+      revision = raced.revision;
+      parentID = winner.id;
+      lastItem = winner;
     }
-    revision = result.revision;
-    parentID = result.item.id;
-    lastItem = result.item;
-    index.set(key, result.item);
-    created = true;
   }
 
-  return { folderID: parentID, item: lastItem, revision, created };
+  const leafItem = includeLeaf && !created ? (resolved.items[limit] ?? null) : null;
+  return { folderID: parentID, item: lastItem, leafItem, revision, created };
 }
 
 async function upsertFileItem(
@@ -285,14 +333,11 @@ async function upsertFileItem(
   if (input.segments.length === 0) {
     throw new Error("invalid path");
   }
-  const caseSensitive = Boolean(target.grantContext.fileSpace.caseSensitive);
-  const { folderID: parentItemID, revision: parentRevision } = await ensureFolders(ctx, target, input.segments, {
+  const { folderID: parentItemID, revision: parentRevision, leafItem: existing } = await ensureFolders(ctx, target, input.segments, {
     parents: input.mkdirs,
     createLeaf: false,
   });
   const name = input.segments[input.segments.length - 1]!;
-  const snapshot = await ctx.store.fileSpaceSnapshot({ ...target.scope, branchID: target.branchID });
-  const existing = buildChildIndex(snapshot.items, caseSensitive).get(`${parentItemID ?? ""}\0${itemNameKey(name, caseSensitive)}`);
   if (existing && input.createOnly) {
     throw new Error("resource already exists");
   }
@@ -321,7 +366,7 @@ async function upsertFileItem(
   const prepared = existing
     ? await ctx.store.prepareFileReplacement({
       ...shared,
-      baseRevision: snapshot.revision,
+      baseRevision: parentRevision,
       baseVersion: existing.version,
       itemID: existing.id,
       requestFingerprint: mutationFingerprint("replace-file", target.deviceID, existing.id, input.fingerprintPayload),
@@ -336,7 +381,7 @@ async function upsertFileItem(
       name,
       requestFingerprint: mutationFingerprint("create-item", target.deviceID, target.scope.fileSpaceID, input.fingerprintPayload),
     });
-  return { prepared, created: !existing, snapshotRevision: snapshot.revision };
+  return { prepared, created: !existing, snapshotRevision: parentRevision };
 }
 
 async function commitInlineFile(
@@ -488,9 +533,9 @@ async function encryptedDekVersion(
   return key.dekVersion;
 }
 
-export function withLinkCount(item: FileSpaceItem, items: FileSpaceItem[]): FileSpaceItem {
+function withLinkCountFromMap(item: FileSpaceItem, linkCounts: Record<string, number>): FileSpaceItem {
   if (!item.inodeID) return item;
-  return { ...item, nlink: items.filter((candidate) => candidate.inodeID === item.inodeID && !candidate.deletedAt).length };
+  return { ...item, nlink: linkCounts[item.inodeID] ?? 1 };
 }
 
 export function parseByteRange(header: string | undefined, total: number): { start: number; end: number } | "unsatisfiable" | null {
@@ -560,8 +605,8 @@ async function performMkdir(
     if (!input.parents) {
       throw new Error("resource already exists");
     }
-    const snapshot = await ctx.store.fileSpaceSnapshot({ ...target.scope, branchID: target.branchID });
-    return { status: "committed", revision: snapshot.revision, item: syntheticRootItem(target), created: false };
+    const state = await ctx.store.fileSpaceBootstrapState(target.scope);
+    return { status: "committed", revision: state.revision, item: syntheticRootItem(target), created: false };
   }
   const ensured = await ensureFolders(ctx, target, segments, {
     parents: Boolean(input.parents),
@@ -628,17 +673,17 @@ async function performRename(
   if (fromSegments.length === 0 || toSegments.length === 0) {
     throw new Error("invalid path");
   }
-  const snapshot = await ctx.store.fileSpaceSnapshot({ ...target.scope, branchID: target.branchID });
-  const caseSensitive = Boolean(target.grantContext.fileSpace.caseSensitive);
-  const index = buildChildIndex(snapshot.items, caseSensitive);
-  const source = resolvePathFromIndex(index, fromSegments, caseSensitive);
+  const toParentSegments = toSegments.slice(0, -1);
+  const resolvedPaths = await ctx.store.resolveFileSpacePaths({
+    ...target.scope,
+    branchID: target.branchID,
+    paths: toParentSegments.length > 0 ? [fromSegments, toParentSegments] : [fromSegments],
+  });
+  const source = resolvedPaths.items[0] ?? null;
   if (!source) {
     throw new Error("item not found");
   }
-  const toParentSegments = toSegments.slice(0, -1);
-  const toParent = toParentSegments.length === 0
-    ? null
-    : resolvePathFromIndex(index, toParentSegments, caseSensitive);
+  const toParent = toParentSegments.length === 0 ? null : (resolvedPaths.items[1] ?? null);
   if (toParentSegments.length > 0 && (!toParent || toParent.kind !== "folder")) {
     throw new Error("parent folder not found");
   }
@@ -666,18 +711,21 @@ export async function resolvePathItem(
   target: FilesTarget,
   rawPath: string,
   emptyError = "item not found",
-): Promise<{ snapshot: Awaited<ReturnType<SupadriveRouteContext["store"]["fileSpaceSnapshot"]>>; item: FileSpaceItem }> {
+): Promise<{ revision: number; item: FileSpaceItem }> {
   const segments = parseSpacePath(rawPath);
   if (segments.length === 0) {
     throw new Error(emptyError);
   }
-  const snapshot = await ctx.store.fileSpaceSnapshot({ ...target.scope, branchID: target.branchID });
-  const caseSensitive = Boolean(target.grantContext.fileSpace.caseSensitive);
-  const item = resolvePathFromIndex(buildChildIndex(snapshot.items, caseSensitive), segments, caseSensitive);
+  const resolved = await ctx.store.resolveFileSpacePaths({
+    ...target.scope,
+    branchID: target.branchID,
+    paths: [segments],
+  });
+  const item = resolved.items[0] ?? null;
   if (!item) {
     throw new Error("item not found");
   }
-  return { snapshot, item };
+  return { revision: resolved.revision, item };
 }
 
 async function performDelete(
@@ -685,24 +733,33 @@ async function performDelete(
   target: FilesTarget,
   input: { path: string; recursive?: boolean },
 ): Promise<{ status: "committed"; revision: number; deletedCount: number; itemID?: string }> {
-  const { snapshot, item } = await resolvePathItem(ctx, target, input.path, "invalid path");
-  const targets = [item];
+  const { revision: startRevision, item } = await resolvePathItem(ctx, target, input.path, "invalid path");
+  const targets: FileSpaceItem[] = [];
   if (item.kind === "folder" && input.recursive) {
-    const childrenByParent = new Map<string, FileSpaceItem[]>();
-    for (const candidate of snapshot.items) {
-      if (!candidate.parentItemID) continue;
-      const list = childrenByParent.get(candidate.parentItemID) ?? [];
-      list.push(candidate);
-      childrenByParent.set(candidate.parentItemID, list);
+    const ordered: FileSpaceItem[] = [item];
+    for (let i = 0; i < ordered.length; i += 1) {
+      const parent = ordered[i]!;
+      if (parent.kind !== "folder") continue;
+      let cursor: string | undefined;
+      for (;;) {
+        const page = await ctx.store.listFileSpaceItems({
+          ...target.scope,
+          branchID: target.branchID,
+          parentItemID: parent.id,
+          ...(cursor === undefined ? {} : { cursor }),
+          limit: 1000,
+        });
+        ordered.push(...page.items);
+        if (!page.nextCursor) break;
+        cursor = page.nextCursor;
+      }
     }
-    targets.length = 0;
-    const visit = (node: FileSpaceItem) => {
-      for (const child of childrenByParent.get(node.id) ?? []) visit(child);
-      targets.push(node);
-    };
-    visit(item);
+    ordered.reverse();
+    targets.push(...ordered);
+  } else {
+    targets.push(item);
   }
-  let revision = snapshot.revision;
+  let revision = startRevision;
   for (const node of targets) {
     const result = await ctx.store.deleteFileSpaceItem({
       ...target.scope,
@@ -722,13 +779,13 @@ async function performChmod(
   target: FilesTarget,
   input: { path: string; mode: number },
 ): Promise<{ status: "committed"; revision: number; item: FileSpaceItem }> {
-  const { snapshot, item } = await resolvePathItem(ctx, target, input.path, "invalid path");
+  const { revision, item } = await resolvePathItem(ctx, target, input.path, "invalid path");
   const idempotencyKey = `files-api-chmod-${randomUUID()}`;
   return await ctx.store.updateFileSpaceItem({
     ...target.scope,
     itemID: item.id,
     idempotencyKey,
-    baseRevision: snapshot.revision,
+    baseRevision: revision,
     baseVersion: item.version,
     mode: input.mode,
     modifiedAt: ctx.now().toISOString(),
@@ -965,14 +1022,15 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
         limit: query.limit,
       });
-      const linkedItems = page.items.some((item) => item.inodeID)
-        ? (await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID })).items
-        : [];
+      const inodeIDs = [...new Set(page.items.flatMap((item) => item.inodeID ? [item.inodeID] : []))];
+      const linkCounts = inodeIDs.length > 0
+        ? await store.fileSpaceInodeLinkCounts({ ...resolved.scope, branchID: resolved.branchID, inodeIDs })
+        : {};
       return context.json({
         revision: page.revision,
         branchID: resolved.branchID,
         path: formatSpacePath(segments),
-        items: page.items.map((item) => withLinkCount(item, linkedItems)),
+        items: page.items.map((item) => withLinkCountFromMap(item, linkCounts)),
         nextCursor: page.nextCursor,
       });
     } catch (error) {
@@ -986,25 +1044,30 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const resolved = await resolveFilesTarget(context, ctx, "read", query.branch);
       if (resolved instanceof Response) return resolved;
       const segments = parseSpacePath(query.path);
-      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
       if (segments.length === 0) {
+        const state = await store.fileSpaceBootstrapState(resolved.scope);
         return context.json({
-          revision: snapshot.revision,
+          revision: state.revision,
           branchID: resolved.branchID,
           path: "/",
           item: syntheticRootItem(resolved),
         });
       }
-      const caseSensitive = Boolean(resolved.grantContext.fileSpace.caseSensitive);
-      const item = resolvePathFromIndex(buildChildIndex(snapshot.items, caseSensitive), segments, caseSensitive);
+      const resolvedPaths = await store.resolveFileSpacePaths({
+        ...resolved.scope,
+        branchID: resolved.branchID,
+        paths: [segments],
+        includeLinkCounts: true,
+      });
+      const item = resolvedPaths.items[0] ?? null;
       if (!item) {
         throw new Error("item not found");
       }
       return context.json({
-        revision: snapshot.revision,
+        revision: resolvedPaths.revision,
         branchID: resolved.branchID,
         path: formatSpacePath(segments),
-        item: withLinkCount(item, snapshot.items),
+        item: withLinkCountFromMap(item, resolvedPaths.linkCounts),
       });
     } catch (error) {
       return jsonError(context, error);
@@ -1129,25 +1192,43 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const input = filesStatsSchema.parse(await context.req.json());
       const resolved = await resolveFilesTarget(context, ctx, "read", input.branch);
       if (resolved instanceof Response) return resolved;
-      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
-      const caseSensitive = Boolean(resolved.grantContext.fileSpace.caseSensitive);
-      const index = buildChildIndex(snapshot.items, caseSensitive);
-      const results = input.paths.map((path) => {
-        let segments: string[];
+      const parsed = input.paths.map((path) => {
         try {
-          segments = parseSpacePath(path);
+          return { path, segments: parseSpacePath(path) };
         } catch {
-          return { path, status: 404 as const, error: "invalid path" };
+          return { path, segments: null };
         }
-        if (segments.length === 0) {
-          return { path, status: 200 as const, item: syntheticRootItem(resolved) };
-        }
-        const item = resolvePathFromIndex(index, segments, caseSensitive);
-        return item
-          ? { path, status: 200 as const, item: withLinkCount(item, snapshot.items) }
-          : { path, status: 404 as const, error: "resource not found" };
       });
-      return context.json({ revision: snapshot.revision, branchID: resolved.branchID, results });
+      const validPaths: string[][] = [];
+      const indexByEntry = new Map<number, number>();
+      for (let i = 0; i < parsed.length; i += 1) {
+        const segments = parsed[i]!.segments;
+        if (segments && segments.length > 0) {
+          indexByEntry.set(i, validPaths.length);
+          validPaths.push(segments);
+        }
+      }
+      const resolvedPaths = validPaths.length > 0
+        ? await store.resolveFileSpacePaths({
+          ...resolved.scope,
+          branchID: resolved.branchID,
+          paths: validPaths,
+          includeLinkCounts: true,
+        })
+        : { revision: (await store.fileSpaceBootstrapState(resolved.scope)).revision, items: [], linkCounts: {} };
+      const results = parsed.map((entry, i) => {
+        if (!entry.segments) {
+          return { path: entry.path, status: 404 as const, error: "invalid path" };
+        }
+        if (entry.segments.length === 0) {
+          return { path: entry.path, status: 200 as const, item: syntheticRootItem(resolved) };
+        }
+        const item = resolvedPaths.items[indexByEntry.get(i)!] ?? null;
+        return item
+          ? { path: entry.path, status: 200 as const, item: withLinkCountFromMap(item, resolvedPaths.linkCounts) }
+          : { path: entry.path, status: 404 as const, error: "resource not found" };
+      });
+      return context.json({ revision: resolvedPaths.revision, branchID: resolved.branchID, results });
     } catch (error) {
       return jsonError(context, error);
     }
@@ -1160,8 +1241,8 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const resolved = await resolveFilesTarget(context, ctx, "write", input.branch);
       if (resolved instanceof Response) return resolved;
       await bootstrapFileSpace(fileSpaceObjectStore, store, resolved.grantContext, resolved.scope, await resolveStorageCredentials(ctx, resolved.grantContext));
-      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
-      return context.json({ synced: true, revision: snapshot.revision, branchID: resolved.branchID, syncedAt: now().toISOString() });
+      const state = await store.fileSpaceBootstrapState(resolved.scope);
+      return context.json({ synced: true, revision: state.revision, branchID: resolved.branchID, syncedAt: now().toISOString() });
     } catch (error) {
       return jsonError(context, error);
     }
@@ -1176,17 +1257,23 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
       const targetSegments = parseSpacePath(input.targetPath);
       const linkSegments = parseSpacePath(input.linkPath);
       if (targetSegments.length === 0 || linkSegments.length === 0) throw new Error("invalid path");
-      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
-      const caseSensitive = Boolean(resolved.grantContext.fileSpace.caseSensitive);
-      const index = buildChildIndex(snapshot.items, caseSensitive);
-      const source = resolvePathFromIndex(index, targetSegments, caseSensitive);
+      const parentSegments = linkSegments.slice(0, -1);
+      const lookupPaths = parentSegments.length > 0
+        ? [targetSegments, parentSegments, linkSegments]
+        : [targetSegments, linkSegments];
+      const resolvedPaths = await store.resolveFileSpacePaths({
+        ...resolved.scope,
+        branchID: resolved.branchID,
+        paths: lookupPaths,
+      });
+      const source = resolvedPaths.items[0] ?? null;
       if (!source) throw new Error("item not found");
       if (source.kind !== "file") throw new Error("item is not a file");
-      const parentSegments = linkSegments.slice(0, -1);
-      const parent = parentSegments.length === 0 ? null : resolvePathFromIndex(index, parentSegments, caseSensitive);
+      const parent = parentSegments.length > 0 ? (resolvedPaths.items[1] ?? null) : null;
       if (parentSegments.length > 0 && (!parent || parent.kind !== "folder")) throw new Error("parent folder not found");
+      const existingLink = resolvedPaths.items[parentSegments.length > 0 ? 2 : 1] ?? null;
+      if (existingLink) throw new Error("resource already exists");
       const name = linkSegments[linkSegments.length - 1]!;
-      if (index.has(`${parent?.id ?? ""}\0${itemNameKey(name, caseSensitive)}`)) throw new Error("resource already exists");
       const committed = await store.linkFileSpaceItem({
         ...resolved.scope,
         branchID: resolved.branchID,
@@ -1200,9 +1287,15 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
           name,
         }),
       });
-      const after = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
+      const counts = committed.item.inodeID
+        ? await store.fileSpaceInodeLinkCounts({
+          ...resolved.scope,
+          branchID: resolved.branchID,
+          inodeIDs: [committed.item.inodeID],
+        })
+        : {};
       await notifyCommittedRevision(resolved.scope, committed.revision, resolved.deviceID);
-      return context.json({ status: "committed", revision: committed.revision, item: withLinkCount(committed.item, after.items) }, 201);
+      return context.json({ status: "committed", revision: committed.revision, item: withLinkCountFromMap(committed.item, counts) }, 201);
     } catch (error) {
       return jsonError(context, error);
     }
@@ -1284,12 +1377,12 @@ export function registerFilesApiRoutes(app: Hono, ctx: SupadriveRouteContext): v
         expectedSizeBytes: upload.expectedSizeBytes,
         ...(credentials ? { credentials } : {}),
       });
-      const snapshot = await store.fileSpaceSnapshot({ ...resolved.scope, branchID: resolved.branchID });
+      const baseRevision = input.baseRevision ?? (await store.fileSpaceBootstrapState(resolved.scope)).revision;
       const result = await store.finalizeFileUpload({
         ...resolved.scope,
         uploadID: upload.id,
         idempotencyKey: `files-api-finalize-${randomUUID()}`,
-        baseRevision: input.baseRevision ?? snapshot.revision,
+        baseRevision,
         identity,
         ...(input.contentSha256 === undefined ? {} : { contentSha256: input.contentSha256 }),
         ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),

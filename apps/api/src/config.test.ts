@@ -119,4 +119,58 @@ describe("API config", () => {
       SUPADRIVE_API_RETURN_LOGIN_CODES: "1",
     })).toThrow("SUPADRIVE_API_RETURN_LOGIN_CODES must not be enabled in production.");
   });
+
+  it("parses direct and read database URLs and pool defaults", () => {
+    const defaults = loadConfig({ NODE_ENV: "test" });
+    expect(defaults.databaseDirectURL).toBeUndefined();
+    expect(defaults.databaseReadURLs).toEqual([]);
+    expect(defaults.databasePool).toEqual({
+      max: 20,
+      readMax: 20,
+      idleTimeoutMs: 30_000,
+      connectionTimeoutMs: 5_000,
+      queryTimeoutMs: 30_000,
+    });
+
+    const configured = loadConfig({
+      NODE_ENV: "test",
+      DATABASE_DIRECT_URL: " postgres://direct.example.test/supadrive ",
+      DATABASE_READ_URL: " postgres://read-1.example.test/supadrive, postgres://read-1.example.test/supadrive , postgres://read-2.example.test/supadrive ",
+      DATABASE_POOL_MAX: "32",
+      DATABASE_READ_POOL_MAX: "48",
+      DATABASE_IDLE_TIMEOUT_MS: "15000",
+      DATABASE_CONNECT_TIMEOUT_MS: "2500",
+      DATABASE_QUERY_TIMEOUT_MS: "12000",
+    });
+    expect(configured.databaseDirectURL).toBe("postgres://direct.example.test/supadrive");
+    expect(configured.databaseReadURLs).toEqual([
+      "postgres://read-1.example.test/supadrive",
+      "postgres://read-2.example.test/supadrive",
+    ]);
+    expect(configured.databasePool).toEqual({
+      max: 32,
+      readMax: 48,
+      idleTimeoutMs: 15_000,
+      connectionTimeoutMs: 2_500,
+      queryTimeoutMs: 12_000,
+    });
+
+    expect(loadConfig({ NODE_ENV: "test", DATABASE_DIRECT_URL: "   " }).databaseDirectURL).toBeUndefined();
+  });
+
+  it("rejects invalid database pool settings", () => {
+    for (const key of [
+      "DATABASE_POOL_MAX",
+      "DATABASE_READ_POOL_MAX",
+      "DATABASE_IDLE_TIMEOUT_MS",
+      "DATABASE_CONNECT_TIMEOUT_MS",
+      "DATABASE_QUERY_TIMEOUT_MS",
+    ]) {
+      for (const value of ["0", "-1", "1.5", "abc"]) {
+        expect(() => loadConfig({ NODE_ENV: "test", [key]: value })).toThrow(
+          `${key} must be a positive integer.`,
+        );
+      }
+    }
+  });
 });

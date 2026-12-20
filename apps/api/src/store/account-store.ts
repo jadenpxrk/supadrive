@@ -153,6 +153,7 @@ export type AccountStore = FileSpaceStore & {
     storage: StorageDefaults;
     minAccess?: "read" | "write";
     branchID?: string;
+    resolvedContext?: StorageGrantContext;
   }): Promise<StorageGrantContext>;
   createAccessKey(input: {
     teamID: string;
@@ -453,6 +454,7 @@ export type StorageGrantContext = {
   accessKeyID?: string;
   accessKeyAccess?: GrantedFileSpaceAccess;
   accessKeyBranchID?: string;
+  verifiedMinAccess?: "read" | "write";
 };
 
 export type AppConfigInput = {

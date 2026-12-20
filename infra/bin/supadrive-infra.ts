@@ -6,6 +6,14 @@ import { SupadriveWindowsBenchStack } from "../lib/supadrive-windows-bench-stack
 const app = new App();
 const domainName = app.node.tryGetContext("domainName") ?? "api.staging.supadrive.app";
 const allowLegacyStorageUploads = app.node.tryGetContext("allowLegacyStorageUploads") === "true";
+const rdsProxyContext = app.node.tryGetContext("rdsProxy");
+const multiAzContext = app.node.tryGetContext("multiAz");
+const readReplicaCountContext = app.node.tryGetContext("readReplicaCount");
+const databaseScaling = {
+  ...(rdsProxyContext !== undefined ? { rdsProxy: rdsProxyContext === "true" || rdsProxyContext === true } : {}),
+  ...(multiAzContext !== undefined ? { multiAz: multiAzContext === "true" || multiAzContext === true } : {}),
+  ...(readReplicaCountContext !== undefined ? { readReplicaCount: Number(readReplicaCountContext) } : {}),
+};
 const alertEmail = process.env.SUPADRIVE_ALERT_EMAIL?.trim();
 if (!alertEmail) {
   throw new Error("SUPADRIVE_ALERT_EMAIL is required");
@@ -20,6 +28,7 @@ new SupadriveStagingStack(app, "SupadriveStaging", {
   allowedLoginEmails,
   domainName,
   allowLegacyStorageUploads,
+  databaseScaling,
   terminationProtection: true,
   env: {
     account: process.env.CDK_DEFAULT_ACCOUNT,

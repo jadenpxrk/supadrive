@@ -134,6 +134,76 @@ describe("database migrations", () => {
       await database.close();
     }
   });
+
+  it("backfills used_bytes and upload indexing columns in migration 027", async () => {
+    const database = testDatabase();
+    try {
+      await runMigrations(database);
+      await database.query(`INSERT INTO supadrive_users (id, email, created_at) VALUES ('user-1', 'scale@example.com', '2026-01-01T00:00:00.000Z')`);
+      await database.query(`INSERT INTO supadrive_teams (id, name, plan, quota_bytes, created_at) VALUES ('team-a', 'Team A', 'starter', 1000, '2026-01-01T00:00:00.000Z')`);
+      await database.query(`INSERT INTO supadrive_team_memberships (team_id, user_id, role, created_at) VALUES ('team-a', 'user-1', 'owner', '2026-01-01T00:00:00.000Z')`);
+      await database.query(`INSERT INTO supadrive_workspaces (id, team_id, name, created_at) VALUES ('workspace-a', 'team-a', 'Main', '2026-01-01T00:00:00.000Z')`);
+      await database.query(`
+        INSERT INTO supadrive_file_spaces (id, team_id, workspace_id, name, created_by, created_at, used_bytes)
+        VALUES
+          ('fs-1', 'team-a', 'workspace-a', 'One', 'user-1', '2026-01-01T00:00:00.000Z', 0),
+          ('fs-2', 'team-a', 'workspace-a', 'Two', 'user-1', '2026-01-01T00:00:00.000Z', 0)
+      `);
+      await database.query(`
+        INSERT INTO supadrive_file_space_items (id, file_space_id, kind, name, name_key, version, size_bytes, modified_at)
+        VALUES
+          ('i-1', 'fs-1', 'file', 'a.bin', 'a.bin', 1, 120, '2026-01-01T00:00:00.000Z'),
+          ('i-2', 'fs-1', 'file', 'b.bin', 'b.bin', 1, 80, '2026-01-01T00:00:00.000Z'),
+          ('i-3', 'fs-1', 'folder', 'dir', 'dir', 1, NULL, '2026-01-01T00:00:00.000Z'),
+          ('i-4', 'fs-2', 'file', 'c.bin', 'c.bin', 1, 50, '2026-01-01T00:00:00.000Z')
+      `);
+      const uploadJson = JSON.stringify({
+        id: "up-1",
+        fileSpaceID: "fs-1",
+        operation: "create",
+        item: { id: "i-1" },
+        objectKey: "objects/up-1",
+        expectedSizeBytes: 120,
+        reservedBytes: 120,
+        baseRevision: 0,
+        prepareIdempotencyKey: "k-1",
+        prepareRequestFingerprint: "fp-1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2026-01-01T00:15:00.000Z",
+      });
+      await database.query(`
+        INSERT INTO supadrive_file_space_uploads (id, file_space_id, upload)
+        VALUES ('up-1', 'fs-1', $1)
+      `, [uploadJson]);
+
+      await migrations.find((migration) => migration.id === "027_scale_indexes_and_quota")!.run!(database);
+
+      const spaces = await database.query<{ id: string; used_bytes: number | string }>(
+        "SELECT id, used_bytes FROM supadrive_file_spaces ORDER BY id",
+      );
+      expect(spaces.rows.map((row) => ({ id: row.id, usedBytes: Number(row.used_bytes) }))).toEqual([
+        { id: "fs-1", usedBytes: 200 },
+        { id: "fs-2", usedBytes: 50 },
+      ]);
+      const uploads = await database.query<{
+        id: string;
+        team_id: string | null;
+        expires_at: Date | string | null;
+        reserved_bytes: number | string;
+        item_id: string | null;
+      }>("SELECT id, team_id, expires_at, reserved_bytes, item_id FROM supadrive_file_space_uploads");
+      expect(uploads.rows).toHaveLength(1);
+      expect(uploads.rows[0]).toMatchObject({
+        id: "up-1",
+        team_id: "team-a",
+        item_id: "i-1",
+      });
+      expect(Number(uploads.rows[0]!.reserved_bytes)).toBe(120);
+      expect(new Date(uploads.rows[0]!.expires_at!).toISOString()).toBe("2026-01-01T00:15:00.000Z");
+    } finally {
+      await database.close();
+    }
+  });
 });
 
 function testDatabase(): PostgresDatabase {

@@ -3,6 +3,9 @@ export type ApiConfig = {
   host?: string;
   port: number;
   databaseURL?: string;
+  databaseDirectURL?: string;
+  databaseReadURLs?: string[];
+  databasePool?: DatabasePoolConfig;
   sessionSecret?: string;
   allowedLoginEmails: string[];
   returnLoginCodes: boolean;
@@ -16,6 +19,14 @@ export type ApiConfig = {
   masterKeyBase64?: string;
   kms?: KmsConfig;
   regions?: RegionConfig;
+};
+
+export type DatabasePoolConfig = {
+  max: number;
+  readMax: number;
+  idleTimeoutMs: number;
+  connectionTimeoutMs: number;
+  queryTimeoutMs: number;
 };
 
 export type RegionConfig = {
@@ -76,6 +87,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     host: env.HOST,
     port: parseInteger(env.PORT, 8080),
     databaseURL: env.DATABASE_URL,
+    databaseDirectURL: env.DATABASE_DIRECT_URL?.trim() || undefined,
+    databaseReadURLs: parseList(env.DATABASE_READ_URL, []),
+    databasePool: {
+      max: parseInteger(env.DATABASE_POOL_MAX, 20),
+      readMax: parseInteger(env.DATABASE_READ_POOL_MAX, 20),
+      idleTimeoutMs: parseInteger(env.DATABASE_IDLE_TIMEOUT_MS, 30_000),
+      connectionTimeoutMs: parseInteger(env.DATABASE_CONNECT_TIMEOUT_MS, 5_000),
+      queryTimeoutMs: parseInteger(env.DATABASE_QUERY_TIMEOUT_MS, 30_000),
+    },
     sessionSecret: env.SESSION_SECRET,
     allowedLoginEmails: parseEmailList(env.SUPADRIVE_ALLOWED_LOGIN_EMAILS),
     returnLoginCodes: env.SUPADRIVE_API_RETURN_LOGIN_CODES === "1",
@@ -157,6 +177,20 @@ function validateConfig(config: ApiConfig): void {
   }
   if (!Number.isSafeInteger(config.sessionTTLSeconds) || config.sessionTTLSeconds <= 0) {
     throw new Error("SUPADRIVE_SESSION_TTL_SECONDS must be a positive integer.");
+  }
+  if (config.databasePool) {
+    const databasePoolChecks: [string, number][] = [
+      ["DATABASE_POOL_MAX", config.databasePool.max],
+      ["DATABASE_READ_POOL_MAX", config.databasePool.readMax],
+      ["DATABASE_IDLE_TIMEOUT_MS", config.databasePool.idleTimeoutMs],
+      ["DATABASE_CONNECT_TIMEOUT_MS", config.databasePool.connectionTimeoutMs],
+      ["DATABASE_QUERY_TIMEOUT_MS", config.databasePool.queryTimeoutMs],
+    ];
+    for (const [name, value] of databasePoolChecks) {
+      if (!Number.isSafeInteger(value) || value <= 0) {
+        throw new Error(`${name} must be a positive integer.`);
+      }
+    }
   }
   if (config.allowedLoginEmails.some((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     throw new Error("SUPADRIVE_ALLOWED_LOGIN_EMAILS must contain comma-separated email addresses.");
