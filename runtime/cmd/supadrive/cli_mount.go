@@ -226,13 +226,26 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	observeAddr := fs.String("observe-addr", "127.0.0.1:0", "listen address for --observe")
 	host := fs.Bool("host", false, "share this mount with host tokens")
 	hostAddr := fs.String("host-addr", "127.0.0.1:0", "listen address for --host")
+	syncMode := fs.String("sync-mode", "", "fsync durability mode: memory (default for --s3) or durable (default for API)")
+	pollInterval := fs.Duration("poll-interval", 0, "metadata poll interval when SSE is unavailable")
 	if err := parseInterspersed(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("mount requires exactly one <mountpoint>")
+	var mountpoint string
+	switch {
+	case fs.NArg() == 2 && strings.HasPrefix(strings.TrimSpace(fs.Arg(0)), "s3://") && strings.TrimSpace(cf.s3URL) == "":
+		cf.s3URL = fs.Arg(0)
+		mountpoint = fs.Arg(1)
+	case fs.NArg() == 1:
+		mountpoint = fs.Arg(0)
+	default:
+		return fmt.Errorf("mount requires <mountpoint> (or s3://BUCKET/PREFIX <mountpoint>)")
 	}
-	mountpoint := fs.Arg(0)
+	switch *syncMode {
+	case "", "memory", "durable":
+	default:
+		return fmt.Errorf("invalid --sync-mode %q (expected memory or durable)", *syncMode)
+	}
 	packBytes, err := parseSize(*packSize)
 	if err != nil {
 		return err
@@ -241,18 +254,16 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		return fmt.Errorf("--pack-size must be between 1M and 64M")
 	}
 
-	client, err := newClient(cf, deps)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	var me *spaceapi.AccessKeyMe
-	if isAccessKey(cf.key) {
-		me, err = client.KeyMe(ctx)
-		if err != nil {
-			return err
+	isS3 := strings.TrimSpace(cf.s3URL) != ""
+	relaxedFsync := *syncMode == "memory"
+	effectivePoll := *pollInterval
+	if isS3 {
+		relaxedFsync = *syncMode != "durable"
+		if effectivePoll == 0 {
+			effectivePoll = 250 * time.Millisecond
 		}
 	}
 
@@ -261,6 +272,49 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	teamID, workspaceID, spaceID := cf.teamID, cf.workspaceID, cf.fileSpaceID
 	effectiveRO := *readOnly
 	keyID := ""
+	encMode := "none"
+	var encKey []byte
+	var encKeyVersion int
+	var backend spaceapi.Backend
+	var apiClient *spaceapi.Client
+	var me *spaceapi.AccessKeyMe
+
+	if isS3 {
+		s3Backend, err := openS3Backend(ctx, cf, deps)
+		if err != nil {
+			return err
+		}
+		me, err = s3Backend.KeyMe(ctx)
+		if err != nil {
+			return err
+		}
+		backend = s3Backend
+		teamID, workspaceID, spaceID = "", "", ""
+		if effectiveBranch == "" {
+			effectiveBranch = "main"
+		}
+		if strings.TrimSpace(*e2eeKeyRaw) != "" {
+			encKey, err = clientE2EEKey(deps, "", *e2eeKeyRaw)
+			if err != nil {
+				return err
+			}
+			encMode = "client_e2ee"
+			encKeyVersion = 1
+		}
+	} else {
+		client, err := newClient(cf, deps)
+		if err != nil {
+			return err
+		}
+		backend = client
+		apiClient = client
+		if isAccessKey(cf.key) {
+			me, err = client.KeyMe(ctx)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if me != nil {
 		keyID = me.ID
 		caseSensitive = me.CaseSensitive
@@ -280,37 +334,35 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 			effectiveRO = true
 		}
 	}
+	if apiClient != nil {
+		keyInfo, err := apiClient.EncryptionKey(ctx)
+		if err != nil {
+			if !isEndpointUnsupported(err) {
+				return err
+			}
+		} else if keyInfo != nil && keyInfo.EncryptionMode != "" {
+			encMode = keyInfo.EncryptionMode
+			switch encMode {
+			case "managed_kms":
+				if keyInfo.DekBase64 != "" {
+					encKey, err = decodeEncryptionKey(keyInfo.DekBase64)
+					if err != nil {
+						return fmt.Errorf("invalid managed_kms key from server: %w", err)
+					}
+					encKeyVersion = keyInfo.DekVersion
+				}
+			case "client_e2ee":
+				encKey, err = clientE2EEKey(deps, spaceID, *e2eeKeyRaw)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
 
 	effectiveCache := *cacheDir
 	if effectiveCache == "" {
 		effectiveCache = filepath.Join(os.TempDir(), "supadrive-cache")
-	}
-
-	encMode := "none"
-	var encKey []byte
-	var encKeyVersion int
-	keyInfo, err := client.EncryptionKey(ctx)
-	if err != nil {
-		if !isEndpointUnsupported(err) {
-			return err
-		}
-	} else if keyInfo != nil && keyInfo.EncryptionMode != "" {
-		encMode = keyInfo.EncryptionMode
-		switch encMode {
-		case "managed_kms":
-			if keyInfo.DekBase64 != "" {
-				encKey, err = decodeEncryptionKey(keyInfo.DekBase64)
-				if err != nil {
-					return fmt.Errorf("invalid managed_kms key from server: %w", err)
-				}
-				encKeyVersion = keyInfo.DekVersion
-			}
-		case "client_e2ee":
-			encKey, err = clientE2EEKey(deps, spaceID, *e2eeKeyRaw)
-			if err != nil {
-				return err
-			}
-		}
 	}
 
 	maxCacheBytes := int64(-1)
@@ -318,11 +370,13 @@ func cmdMount(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 		maxCacheBytes = int64(*cacheMaxMB) * 1024 * 1024
 	}
 	engine, err := posixfs.New(posixfs.Options{
-		Backend:              client,
+		Backend:              backend,
 		Branch:               effectiveBranch,
 		CacheDir:             effectiveCache,
+		PollInterval:         effectivePoll,
 		ReadOnly:             effectiveRO,
 		CaseSensitive:        caseSensitive,
+		RelaxedFsync:         relaxedFsync,
 		TeamID:               teamID,
 		WorkspaceID:          workspaceID,
 		FileSpaceID:          spaceID,

@@ -18,6 +18,7 @@ import (
 	"supadrive/internal/crypto"
 	"supadrive/internal/mountctl"
 	"supadrive/internal/posixfs"
+	"supadrive/internal/s3meta"
 	"supadrive/internal/spaceapi"
 	"supadrive/internal/tui"
 )
@@ -27,6 +28,7 @@ type cliDeps struct {
 	getenv     func(string) string
 	unmount    func(string) error
 	mount      func(context.Context, *posixfs.Engine, string, mountOptions) (mountedFS, error)
+	openS3     func(ctx context.Context, cfg s3meta.S3Config, opts s3meta.Options) (*s3meta.Backend, error)
 	isTTY      func() bool
 }
 
@@ -112,12 +114,16 @@ Pass --no-tui or set SUPADRIVE_CLI_NO_TUI=1 to print this help instead.
 
 Client commands accept --api URL, --key KEY, --team ID, --workspace ID, and --space ID.
 They fall back to SUPADRIVE_API_URL, SUPADRIVE_KEY, and then to the credentials saved by login.
+For direct S3/R2 mode without the API server or PostgreSQL, pass --s3 s3://BUCKET/PREFIX
+(or SUPADRIVE_S3_URL) with optional --s3-endpoint and --s3-region.
 
 commands:
   login --access-key [--api URL] [--key KEY] [--json]
   status [--json]
   mount [--branch NAME] [--cache-dir DIR] [--cache-max-mb N] [--pack-size 1M..64M] [--e2ee-key BASE64]
-        [--read-only] [--wait] [--observe] [--observe-addr ADDR] [--host] [--host-addr ADDR] [--json] <mountpoint>
+        [--sync-mode memory|durable] [--poll-interval DUR] [--case-sensitive] [--checkpoint-interval N]
+        [--read-only] [--wait] [--observe] [--observe-addr ADDR] [--host] [--host-addr ADDR] [--json]
+        [s3://BUCKET/PREFIX] <mountpoint>
   mounts [--json]
   unmount [--json] <mountpoint-or-space>
   trim [--json] [mountpoint]
@@ -158,12 +164,17 @@ commands:
 }
 
 type commonFlags struct {
-	api         string
-	key         string
-	teamID      string
-	workspaceID string
-	fileSpaceID string
-	jsonOut     bool
+	api                string
+	key                string
+	teamID             string
+	workspaceID        string
+	fileSpaceID        string
+	s3URL              string
+	s3Region           string
+	s3Endpoint         string
+	caseSensitive      bool
+	checkpointInterval int64
+	jsonOut            bool
 }
 
 func newClientFlags(name string, stderr io.Writer, deps cliDeps) (*flag.FlagSet, *commonFlags) {
@@ -175,6 +186,11 @@ func newClientFlags(name string, stderr io.Writer, deps cliDeps) (*flag.FlagSet,
 	fs.StringVar(&cf.teamID, "team", deps.getenv("SUPADRIVE_TEAM_ID"), "team ID")
 	fs.StringVar(&cf.workspaceID, "workspace", deps.getenv("SUPADRIVE_WORKSPACE_ID"), "workspace ID")
 	fs.StringVar(&cf.fileSpaceID, "space", deps.getenv("SUPADRIVE_FILE_SPACE_ID"), "file space ID")
+	fs.StringVar(&cf.s3URL, "s3", deps.getenv("SUPADRIVE_S3_URL"), "direct S3/R2 drive URL (s3://BUCKET/PREFIX)")
+	fs.StringVar(&cf.s3Region, "s3-region", firstNonEmpty(deps.getenv("SUPADRIVE_S3_REGION"), deps.getenv("AWS_REGION"), deps.getenv("AWS_DEFAULT_REGION"), "us-east-1"), "S3/R2 region")
+	fs.StringVar(&cf.s3Endpoint, "s3-endpoint", firstNonEmpty(deps.getenv("SUPADRIVE_S3_ENDPOINT_URL"), deps.getenv("AWS_ENDPOINT_URL")), "custom S3/R2 endpoint URL")
+	fs.BoolVar(&cf.caseSensitive, "case-sensitive", true, "case-sensitive filenames for new direct S3 drives")
+	fs.Int64Var(&cf.checkpointInterval, "checkpoint-interval", 64, "metadata snapshot checkpoint interval for direct S3 drives")
 	fs.BoolVar(&cf.jsonOut, "json", false, "output JSON")
 	return fs, cf
 }
@@ -254,11 +270,12 @@ func cmdStatus(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	if err := parseInterspersed(fs, args); err != nil {
 		return err
 	}
-	client, err := newClient(cf, deps)
+	ctx := context.Background()
+	client, err := newDriveClient(ctx, cf, deps)
 	if err != nil {
 		return err
 	}
-	me, err := client.KeyMe(context.Background())
+	me, err := client.KeyMe(ctx)
 	if err != nil {
 		return err
 	}
@@ -324,7 +341,7 @@ func cmdVersions(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	if fs.NArg() != 1 {
 		return fmt.Errorf("versions requires <path>")
 	}
-	client, err := newClient(cf, deps)
+	client, err := newDriveClient(context.Background(), cf, deps)
 	if err != nil {
 		return err
 	}
@@ -360,7 +377,7 @@ func cmdRevert(args []string, stdout, stderr io.Writer, deps cliDeps) error {
 	if *version <= 0 {
 		return fmt.Errorf("--version must be a positive integer")
 	}
-	client, err := newClient(cf, deps)
+	client, err := newDriveClient(context.Background(), cf, deps)
 	if err != nil {
 		return err
 	}
