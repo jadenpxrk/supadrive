@@ -12,34 +12,102 @@ import { AppStatusBar } from "../../desktop/src/renderer/src/components/app-stat
 import { FilespaceDashboard } from "../../desktop/src/renderer/src/components/filespace-dashboard";
 import { AppShell } from "../../desktop/src/renderer/src/components/layout/app-shell";
 import { queryKeys } from "../../desktop/src/renderer/src/queries";
-import type { SpaceDirectory, WorkspaceDirectory } from "../../desktop/src/shared/product-types";
+import type {
+  BranchSummary,
+  SpaceDirectory,
+  WorkspaceDirectory,
+} from "../../desktop/src/shared/product-types";
 import brandMark from "./logos/supadrive-mark.png";
 
 const filespaces = [
-  { id: "design-studio", workspaceId: "staging", name: "Design Studio" },
+  { id: "engineering", workspaceId: "acme", name: "Engineering" },
+  { id: "media", workspaceId: "acme", name: "Media" },
+  { id: "design-studio", workspaceId: "acme", name: "Design Studio" },
 ];
 
-const directories: Record<string, SpaceDirectory> = {
+const directories: Record<string, Record<string, SpaceDirectory>> = {
+  engineering: {
+    "/": {
+      path: "/",
+      entries: [
+        { id: "monorepo", name: "monorepo", path: "/monorepo", kind: "directory", sizeBytes: 42_860_000_000 },
+        { id: "datasets", name: "datasets", path: "/datasets", kind: "directory", sizeBytes: 1_420_000_000_000 },
+        { id: "build-cache", name: "build-cache", path: "/build-cache", kind: "directory", sizeBytes: 186_400_000_000 },
+        { id: "readme", name: "README.md", path: "/README.md", kind: "file", sizeBytes: 14_280 },
+      ],
+    },
+    "/monorepo": {
+      path: "/monorepo",
+      entries: [
+        { id: "apps", name: "apps", path: "/monorepo/apps", kind: "directory", sizeBytes: 18_400_000_000 },
+        { id: "packages", name: "packages", path: "/monorepo/packages", kind: "directory", sizeBytes: 24_460_000_000 },
+        { id: "package-json", name: "package.json", path: "/monorepo/package.json", kind: "file", sizeBytes: 3_840 },
+      ],
+    },
+    "/datasets": {
+      path: "/datasets",
+      entries: [
+        { id: "evals", name: "eval-runs-2026.parquet", path: "/datasets/eval-runs-2026.parquet", kind: "file", sizeBytes: 480_000_000_000 },
+        { id: "corpus", name: "code-corpus-v4.tar", path: "/datasets/code-corpus-v4.tar", kind: "file", sizeBytes: 940_000_000_000 },
+      ],
+    },
+    "/build-cache": {
+      path: "/build-cache",
+      entries: [
+        { id: "linux-arm64", name: "linux-arm64", path: "/build-cache/linux-arm64", kind: "directory", sizeBytes: 98_200_000_000 },
+        { id: "macos-arm64", name: "macos-arm64", path: "/build-cache/macos-arm64", kind: "directory", sizeBytes: 88_200_000_000 },
+      ],
+    },
+  },
+  media: {
+    "/": {
+      path: "/",
+      entries: [
+        { id: "renders", name: "renders", path: "/renders", kind: "directory", sizeBytes: 3_200_000_000_000 },
+        { id: "audio-stems", name: "audio-stems", path: "/audio-stems", kind: "directory", sizeBytes: 84_200_000_000 },
+        { id: "raw-4k", name: "A004_Raw_4K.mov", path: "/A004_Raw_4K.mov", kind: "file", sizeBytes: 48_600_000_000 },
+      ],
+    },
+  },
   "design-studio": {
-    path: "/",
-    entries: [
-      { id: "app-icon", name: "App icon.png", path: "/App icon.png", kind: "file", sizeBytes: 344_516 },
-      { id: "brand-mark", name: "Brand mark.png", path: "/Brand mark.png", kind: "file", sizeBytes: 344_516 },
-    ],
+    "/": {
+      path: "/",
+      entries: [
+        { id: "scenes", name: "3d-scenes", path: "/3d-scenes", kind: "directory", sizeBytes: 620_000_000_000 },
+        { id: "exports", name: "exports", path: "/exports", kind: "directory", sizeBytes: 94_000_000_000 },
+        { id: "app-icon", name: "App icon.png", path: "/App icon.png", kind: "file", sizeBytes: 344_516 },
+        { id: "brand-mark", name: "Brand mark.png", path: "/Brand mark.png", kind: "file", sizeBytes: 344_516 },
+      ],
+    },
   },
 };
 
+const branchesByFilespace: Record<string, BranchSummary[]> = {
+  engineering: [
+    { id: "main", parentBranchID: null, baseRevision: 0, headRevision: 412, createdBy: "demo-user", createdAt: "2026-10-08T09:42:00Z" },
+    { id: "agent-refactor", parentBranchID: "main", baseRevision: 410, headRevision: 414, createdBy: "agent-1", createdAt: "2026-10-08T14:15:00Z" },
+    { id: "agent-tests", parentBranchID: "main", baseRevision: 412, headRevision: 415, createdBy: "agent-2", createdAt: "2026-10-08T15:02:00Z" },
+  ],
+  media: [
+    { id: "main", parentBranchID: null, baseRevision: 0, headRevision: 96, createdBy: "demo-user", createdAt: "2026-10-08T09:42:00Z" },
+    { id: "grade-pass-2", parentBranchID: "main", baseRevision: 94, headRevision: 98, createdBy: "demo-user", createdAt: "2026-10-08T13:10:00Z" },
+  ],
+  "design-studio": [
+    { id: "main", parentBranchID: null, baseRevision: 0, headRevision: 54, createdBy: "demo-user", createdAt: "2026-10-08T09:42:00Z" },
+  ],
+};
+
 const workspaceDirectory: WorkspaceDirectory = {
-  teamID: "staging",
-  teamName: "Staging",
+  teamID: "acme",
+  teamName: "Workspace",
   currentUserID: "demo-user",
   currentUserRole: "owner",
   usage: {
     plan: "starter",
     planID: "starter",
     planName: "Starter",
-    memberCount: 1,
-    maxMembers: 5,
+    memberCount: 4,
+    maxMembers: 10,
     usedBytes: 0,
     includedBytes: 10_000_000_000,
     quotaBytes: 10_000_000_000,
@@ -57,24 +125,28 @@ const fileURLs: Record<string, string> = {
 const demoWidth = 1100;
 const demoHeight = 720;
 
+function lookupDirectory(filespaceID: string, path = "/"): SpaceDirectory {
+  const spaceDirs = directories[filespaceID] ?? directories.engineering;
+  return spaceDirs[path] ?? { path, entries: [] };
+}
+
 function installDemoAPI(currentFilespaceID: string) {
   if (typeof window === "undefined") return;
   const methods: Partial<SupadrivePreloadAPI> = {
     getWorkspaceDirectory: async () => workspaceDirectory,
-    listSpaceDirectory: async () => directories[currentFilespaceID],
-    listBranches: async () => [],
+    listSpaceDirectory: async (input) => lookupDirectory(currentFilespaceID, input?.path ?? "/"),
+    listBranches: async (filespaceID) => branchesByFilespace[filespaceID || currentFilespaceID] ?? [],
     getSpaceThumbnail: async (path) => fileURLs[path] ?? null,
     openSupadriveFolder: async () => undefined,
     openSpaceFile: async () => undefined,
     importFiles: async () => ({ files: [], pendingCount: 0 }),
-    deleteSpaceItem: async () => directories[currentFilespaceID],
+    deleteSpaceItem: async () => lookupDirectory(currentFilespaceID, "/"),
     copySpaceItemLink: async () => ({ url: "https://supadrive.app" }),
   };
   window.supadrive = new Proxy(methods, {
     get(target, property) {
       const method = Reflect.get(target, property);
       if (method) return method;
-      // Preload `on*` subscriptions return an unsubscribe function, not a promise.
       if (typeof property === "string" && property.startsWith("on")) return () => () => undefined;
       return () => Promise.resolve(undefined);
     },
@@ -82,8 +154,8 @@ function installDemoAPI(currentFilespaceID: string) {
 }
 
 export function ProductDemo() {
-  const [currentFilespaceID, setCurrentFilespaceID] = useState("design-studio");
-  const [view, setView] = useState<"gallery" | "list">("gallery");
+  const [currentFilespaceID, setCurrentFilespaceID] = useState("engineering");
+  const [view, setView] = useState<"gallery" | "list">("list");
   const [client] = useState(() => new QueryClient({
     defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } },
   }));
@@ -97,21 +169,24 @@ export function ProductDemo() {
     return () => observer.disconnect();
   }, []);
   const filespace = filespaces.find((item) => item.id === currentFilespaceID) ?? filespaces[0];
-  const folderStatus = { path: `/Volumes/Supadrive/${filespace.name}`, state: "ready" as const, message: "Connected" };
+  const folderStatus = { path: `/Volumes/${filespace.name}`, state: "ready" as const, message: "0 B on disk" };
   const resources: ProductResources = {
-    session: { account: { email: "demo@example.com" }, signedIn: true },
-    workspaces: [{ id: "staging", name: "Staging" }],
-    currentWorkspaceID: "staging",
+    session: { account: { email: "alex@team.dev" }, signedIn: true },
+    workspaces: [{ id: "acme", name: "Workspace" }],
+    currentWorkspaceID: "acme",
     filespaces,
     currentFilespaceID,
-    connectedFilespaceIDs: ["design-studio"],
+    connectedFilespaceIDs: filespaces.map((item) => item.id),
     folderStatus,
     uploadStatus: { files: [], pendingCount: 0 },
   };
 
   installDemoAPI(currentFilespaceID);
   client.setQueryData(queryKeys.workspaceDirectory, workspaceDirectory);
-  client.setQueryData(queryKeys.spaceDirectory(currentFilespaceID, "/"), directories[currentFilespaceID]);
+  client.setQueryData(queryKeys.branches(currentFilespaceID), branchesByFilespace[currentFilespaceID] ?? []);
+  for (const [path, directory] of Object.entries(directories[currentFilespaceID] ?? {})) {
+    client.setQueryData(queryKeys.spaceDirectory(currentFilespaceID, path), directory);
+  }
 
   return (
     <div ref={frameRef} className="relative" style={{ height: demoHeight * scale }}>
@@ -124,7 +199,7 @@ export function ProductDemo() {
             embedded
             sidebar={
               <AppSidebar
-                accountEmail="demo@example.com"
+                accountEmail="alex@team.dev"
                 activePage="mounted"
                 canGoHome
                 canCreateSpace
@@ -135,7 +210,7 @@ export function ProductDemo() {
                 onOpenCommand={() => document.getElementById("supadrive-demo")?.querySelector<HTMLInputElement>('input[aria-label="Search in this Space"]')?.focus()}
                 filespaces={filespaces}
                 currentFilespaceID={currentFilespaceID}
-                connectedFilespaceIDs={["design-studio"]}
+                connectedFilespaceIDs={filespaces.map((item) => item.id)}
                 folderStatus={folderStatus}
                 onFilespaceSelect={setCurrentFilespaceID}
               />

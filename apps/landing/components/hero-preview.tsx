@@ -8,23 +8,18 @@ import { cn } from "@/lib/utils";
 
 type PreviewTab = "desktop" | "cli" | "api";
 
-const cliSnippet = `# Share a drive across machines and agents
-export SUPADRIVE_API_URL="https://api.supadrive.app"
-export SUPADRIVE_KEY="sd_k_..."
-
+const cliSnippet = `# Open a shared drive on Linux or macOS
 supadrive mount --key "$SUPADRIVE_KEY" /mnt/workspace
+
+# Fork a branch per agent without copying files
 supadrive branch create agent-1 --from main
 supadrive mount --branch agent-1 /mnt/agent-1
 supadrive branch land agent-1 --target main --strategy fail
 
-# Or connect an S3 / R2 bucket directly with no server
-supadrive mount s3://my-bucket/workspace /mnt/work
+# Or connect straight to an S3 or R2 bucket with no server
+supadrive mount s3://my-bucket/workspace /mnt/work`;
 
-# Restore an earlier version of any file
-supadrive versions /reports/summary.json
-supadrive revert --version 3 /reports/summary.json`;
-
-const apiSnippet = `# Read or write files over HTTP without attaching a local folder
+const apiSnippet = `# Read and write files over HTTP when a container has no local folder
 curl -X PUT "https://api.supadrive.app/v1/files/content?path=/reports/summary.json" \\
   -H "Authorization: Bearer $SUPADRIVE_KEY" \\
   -H "Content-Type: application/json" \\
@@ -44,7 +39,7 @@ curl -X POST "https://api.supadrive.app/mcp" \\
 const tabs: { id: PreviewTab; label: string; icon: typeof IconDeviceDesktop }[] = [
   { id: "desktop", label: "Desktop app", icon: IconDeviceDesktop },
   { id: "cli", label: "CLI & Direct S3", icon: IconTerminal2 },
-  { id: "api", label: "Web API & MCP", icon: IconWorldWww },
+  { id: "api", label: "HTTP API & MCP", icon: IconWorldWww },
 ];
 
 function CodePanel({ title, code }: { title: string; code: string }) {
@@ -125,12 +120,10 @@ export function HeroPreview() {
           <CodePanel title="terminal" code={cliSnippet} />
           <div className="border-border bg-muted/40 flex flex-col justify-between gap-4 rounded-lg border p-5 text-sm">
             <div className="flex flex-col gap-2">
-              <p className="text-foreground font-medium">Works anywhere</p>
-              <p className="text-muted-foreground leading-relaxed">
-                Open shared drives as local folders on Linux and macOS, or
-                connect straight to an S3 or Cloudflare R2 bucket with no server
-                or database. Small files bundle together automatically so
-                uploads stay fast.
+              <p className="text-foreground font-medium">One binary, two modes</p>
+              <p className="text-muted-foreground leading-relaxed text-pretty">
+                Connect to the team server for live updates and file locks, or
+                point straight at an S3 or R2 bucket with no database to run.
               </p>
             </div>
             <div className="border-border/70 text-muted-foreground border-t pt-4 text-xs leading-relaxed">
@@ -146,16 +139,16 @@ export function HeroPreview() {
           <CodePanel title="http api & mcp" code={apiSnippet} />
           <div className="border-border bg-muted/40 flex flex-col justify-between gap-4 rounded-lg border p-5 text-sm">
             <div className="flex flex-col gap-2">
-              <p className="text-foreground font-medium">Works over HTTP too</p>
-              <p className="text-muted-foreground leading-relaxed">
-                In containers or serverless functions without local folders,
-                read and write the exact same files with the HTTP API, the
-                TypeScript SDK, or the built-in MCP server.
+              <p className="text-foreground font-medium">Works without a local folder</p>
+              <p className="text-muted-foreground leading-relaxed text-pretty">
+                In containers or serverless workers, read, write, branch, and
+                manage the exact same files with the HTTP API, TypeScript SDK,
+                or MCP server.
               </p>
             </div>
             <div className="border-border/70 text-muted-foreground border-t pt-4 text-xs leading-relaxed">
-              Supports listing, partial reads and writes, batch edits, file
-              locks, live updates, branches, and version history.
+              Supports partial reads, batch edits, file locks, live events,
+              branches, and version rollback.
             </div>
           </div>
         </div>

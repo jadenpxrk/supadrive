@@ -10,7 +10,7 @@ import { pageContainerClass } from "@/lib/layout";
 export const metadata: Metadata = {
   title: `About | ${siteConfig.name}`,
   description:
-    "Architecture overview, open-source repository details, and verified platform support status for Supadrive.",
+    "How Supadrive is built and which platforms are verified today.",
   alternates: {
     canonical: "/about",
   },
@@ -22,17 +22,17 @@ const layers = [
     path: "apps/api",
     stack: "TypeScript, Hono, PostgreSQL",
     summary:
-      "Handles accounts, shared drives, live updates, file locks, branches, version history, scoped keys, encryption, and the built-in MCP server. Scales with connection pooling and read replicas.",
+      "Accounts, shared drives, live updates, file locks, branches, version history, scoped keys, encryption, and the built-in MCP server. Scales with connection pooling and read replicas.",
   },
   {
-    name: "Filesystem and CLI",
+    name: "Local drive engine and CLI",
     path: "runtime",
     stack: "Go 1.25",
     summary:
-      "Powers local cloud folders on Linux and macOS, the command-line tool and terminal UI, direct S3/R2 connections with no server or database, small-file bundling, local caching, and benchmarks.",
+      "Powers local cloud folders on Linux and macOS, the CLI and terminal UI, direct S3/R2 connections with no server or database, small-file bundling, local caching, and benchmarks.",
   },
   {
-    name: "macOS native integration",
+    name: "macOS Finder integration",
     path: "apps/macos",
     stack: "macOS FSKit and local SMB",
     summary:
@@ -43,7 +43,7 @@ const layers = [
     path: "apps/desktop, packages/sdk",
     stack: "Electron, React, TypeScript",
     summary:
-      "Visual app for managing workspaces, drives, offline pinning, uploads, and search, plus a lightweight TypeScript SDK for reading and writing files from code.",
+      "Visual app for managing drives, branches, offline pinning, uploads, and search, plus a lightweight TypeScript SDK for reading and writing files from code.",
   },
 ];
 
@@ -52,17 +52,17 @@ const platforms = [
     platform: "Linux",
     mechanism: "Standalone Go CLI and terminal UI",
     status: "Supported",
-    notes: "Built for servers, cloud sandboxes, and CI runners. Works in team mode or directly against an S3/R2 bucket.",
+    notes: "Built for servers, cloud sandboxes, and CI runners. Works in team mode or directly against an S3 or R2 bucket.",
   },
   {
     platform: "macOS",
     mechanism: "Desktop app, native Finder drive, and CLI",
     status: "Supported",
-    notes: "Appears under /Volumes/<drive-name> with on-demand file streaming and offline pinning.",
+    notes: "Appears under /Volumes/<drive-name> with on-demand streaming and offline pinning.",
   },
   {
-    platform: "Web API, SDK, and MCP",
-    mechanism: "HTTP API, TypeScript SDK, and MCP server",
+    platform: "HTTP API, SDK, and MCP",
+    mechanism: "HTTPS API, TypeScript SDK, and MCP server",
     status: "Supported",
     notes: "Read, write, branch, and manage files from containers, serverless workers, and AI tools without attaching a local folder.",
   },
@@ -92,11 +92,12 @@ export default function AboutPage() {
                 About
               </p>
               <h1 className="text-3xl leading-tight font-medium tracking-tight text-balance sm:text-4xl">
-                Simple, inspectable infrastructure for cloud-backed filesystems.
+                Open-source cloud drives built on S3 and Cloudflare R2.
               </h1>
-              <p className="text-muted-foreground text-base leading-relaxed">
-                Supadrive keeps bulk file storage in S3 or Cloudflare R2 while
-                making drives feel like normal local folders on every machine.
+              <p className="text-muted-foreground text-base leading-relaxed text-pretty">
+                Supadrive keeps bulk file storage in your own object storage
+                while making shared drives feel like normal folders on every
+                machine.
               </p>
               <div className="flex flex-wrap gap-3 pt-1">
                 <Button asChild>
@@ -105,7 +106,7 @@ export default function AboutPage() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Open-source repository
+                    View on GitHub
                   </a>
                 </Button>
                 <Button asChild variant="outline">
@@ -120,11 +121,11 @@ export default function AboutPage() {
           <div className={`${pageContainerClass} py-14 sm:py-20`}>
             <div className="mb-10 flex max-w-2xl flex-col gap-2">
               <h2 className="text-2xl font-medium tracking-tight">
-                System architecture
+                What is in the repo
               </h2>
-              <p className="text-muted-foreground text-sm leading-relaxed sm:text-base">
-                Every layer lives in a single monorepo and can be built, tested,
-                and benchmarked independently.
+              <p className="text-muted-foreground text-sm leading-relaxed text-pretty sm:text-base">
+                Every part of Supadrive lives in one monorepo so you can build,
+                test, and benchmark it yourself.
               </p>
             </div>
 
@@ -145,7 +146,7 @@ export default function AboutPage() {
                   <p className="text-muted-foreground font-mono text-xs">
                     {layer.stack}
                   </p>
-                  <p className="text-muted-foreground text-sm leading-relaxed">
+                  <p className="text-muted-foreground text-sm leading-relaxed text-pretty">
                     {layer.summary}
                   </p>
                 </div>
@@ -158,11 +159,11 @@ export default function AboutPage() {
           <div className={`${pageContainerClass} py-14 sm:py-20`}>
             <div className="mb-10 flex max-w-2xl flex-col gap-2">
               <h2 className="text-2xl font-medium tracking-tight">
-                Verified platform status
+                Platform status
               </h2>
-              <p className="text-muted-foreground text-sm leading-relaxed sm:text-base">
-                We only mark platforms as supported once they are implemented
-                and verified on the target operating system.
+              <p className="text-muted-foreground text-sm leading-relaxed text-pretty sm:text-base">
+                Platforms are only marked supported once tested on the target
+                operating system.
               </p>
             </div>
 
@@ -174,7 +175,7 @@ export default function AboutPage() {
                       Platform
                     </th>
                     <th className="text-foreground px-5 py-3 font-medium">
-                      Mechanism
+                      How it runs
                     </th>
                     <th className="text-foreground px-5 py-3 font-medium">
                       Status

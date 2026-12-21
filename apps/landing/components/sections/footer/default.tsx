@@ -6,9 +6,9 @@ import { pageContainerClass } from "@/lib/layout";
 import Supadrive from "../../logos/supadrive";
 
 const productLinks = [
-  { href: "/#product", label: "Capabilities" },
-  { href: "/#architecture", label: "Architecture" },
-  { href: "/use-cases", label: "Use Cases" },
+  { href: "/#product", label: "Product" },
+  { href: "/#benchmarks", label: "Performance" },
+  { href: "/use-cases", label: "Use cases" },
   { href: "/#faq", label: "FAQ" },
 ];
 
@@ -31,9 +31,8 @@ export default function Footer() {
               <Supadrive className="h-5 w-auto" />
               {siteConfig.name}
             </Link>
-            <p className="text-muted-foreground max-w-xs text-sm leading-relaxed">
-              Cloud storage as a shared local folder for macOS, Linux, Windows,
-              and AI agents.
+            <p className="text-muted-foreground max-w-xs text-sm leading-relaxed text-pretty">
+              Shared cloud drives backed by Amazon S3 or Cloudflare R2.
             </p>
           </div>
 
@@ -89,7 +88,7 @@ export default function Footer() {
                   rel="noopener noreferrer"
                   className="text-muted-foreground hover:text-foreground text-sm transition-colors"
                 >
-                  Benchmark harness
+                  Benchmark suite
                 </a>
               </li>
             </ul>
@@ -97,8 +96,8 @@ export default function Footer() {
         </div>
 
         <div className="border-border/70 text-muted-foreground mt-10 flex flex-col justify-between gap-2 border-t pt-6 text-xs sm:flex-row">
-          <p>{siteConfig.name}. Open-source cloud storage as a shared local folder.</p>
-          <p>Works on macOS, Linux, and Windows, plus a web API, SDK, and MCP server.</p>
+          <p>{siteConfig.name}. Open-source shared cloud drives.</p>
+          <p>macOS, Linux, Windows, HTTP API, TypeScript SDK, and MCP.</p>
         </div>
       </div>
     </footer>

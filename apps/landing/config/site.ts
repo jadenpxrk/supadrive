@@ -3,16 +3,16 @@ export const siteConfig = {
   url: "https://supadrive.app",
   ogImage: "/og.jpg",
   description:
-    "Turn cloud storage into a shared local folder for AI agents, teammates, and large files. Backed by Amazon S3 or Cloudflare R2.",
+    "Shared cloud drives for AI agents and massive files, backed by Amazon S3 or Cloudflare R2.",
   seo: {
     title: "Supadrive",
     description:
-      "Turn Amazon S3 or Cloudflare R2 into a shared local folder on macOS, Linux, and Windows. Open huge files with zero disk used, branch folders for AI agents, or connect straight to a bucket with no server.",
+      "Unlimited cloud storage backed by Amazon S3 or Cloudflare R2 that works like a normal folder on macOS, Linux, and Windows. Open huge files with zero disk used and branch folders for AI agents.",
     keywords: [
       "Supadrive",
-      "cloud storage as local folder",
-      "AI agent storage",
       "shared cloud drive",
+      "AI agent storage",
+      "cloud storage as local folder",
       "Cloudflare R2",
       "Amazon S3",
       "macOS",
