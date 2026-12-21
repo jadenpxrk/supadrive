@@ -297,7 +297,7 @@ func TestCreateTeamWithAppConfigPersistsWorkspaceStorage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read db: %v", err)
 	}
-	if strings.Contains(string(data), "covesecret_") || strings.Contains(string(data), verified.SessionToken) {
+	if strings.Contains(string(data), "supadrive_ses_") || strings.Contains(string(data), verified.SessionToken) {
 		t.Fatalf("persisted database contains raw session token: %s", data)
 	}
 	if !strings.Contains(string(data), `"tokenHash"`) {
@@ -412,7 +412,7 @@ func TestSQLiteStorePersistsAccountsTeamsInvitesAndHashedSessions(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read sqlite db: %v", err)
 	}
-	if strings.Contains(string(data), accepted.SessionToken) || strings.Contains(string(data), "covesecret_") {
+	if strings.Contains(string(data), accepted.SessionToken) || strings.Contains(string(data), "supadrive_ses_") {
 		t.Fatalf("sqlite database contains raw session token")
 	}
 	if !strings.Contains(string(data), "tokenHash") {
