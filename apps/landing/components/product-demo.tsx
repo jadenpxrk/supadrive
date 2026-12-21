@@ -32,8 +32,8 @@ const directories: Record<string, Record<string, SpaceDirectory>> = {
       entries: [
         { id: "monorepo", name: "monorepo", path: "/monorepo", kind: "directory", sizeBytes: 42_860_000_000 },
         { id: "datasets", name: "datasets", path: "/datasets", kind: "directory", sizeBytes: 1_420_000_000_000 },
-        { id: "build-cache", name: "build-cache", path: "/build-cache", kind: "directory", sizeBytes: 186_400_000_000 },
-        { id: "readme", name: "README.md", path: "/README.md", kind: "file", sizeBytes: 14_280 },
+        { id: "weights", name: "model-weights-v4.safetensors", path: "/model-weights-v4.safetensors", kind: "file", sizeBytes: 142_000_000_000 },
+        { id: "evals-root", name: "eval-runs-2026.parquet", path: "/eval-runs-2026.parquet", kind: "file", sizeBytes: 480_000_000_000 },
       ],
     },
     "/monorepo": {
@@ -122,7 +122,7 @@ const fileURLs: Record<string, string> = {
   "/Brand mark.png": brandMark.src,
 };
 
-const demoWidth = 1100;
+const demoWidth = 1160;
 const demoHeight = 720;
 
 function lookupDirectory(filespaceID: string, path = "/"): SpaceDirectory {

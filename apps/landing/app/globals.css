@@ -129,14 +129,14 @@
   --primary-foreground: #FFF;
   --secondary: #F0F1FF;
   --secondary-foreground: #30346F;
-  --muted: #F6F7FF;
-  --muted-foreground: #5F6380;
+  --muted: #F5F5F7;
+  --muted-foreground: #6B7280;
   --accent: #F0F1FF;
   --accent-foreground: #252A75;
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: #FFF;
-  --border: #C8CCF5;
-  --input: #AEB5F1;
+  --border: #E5E7EB;
+  --input: #D4D4D8;
   --ring: #7B83EB;
   --chart-1: #7B83EB;
   --chart-2: #AEB5F1;
@@ -150,7 +150,7 @@
   --sidebar-primary-foreground: #FFF;
   --sidebar-accent: #F0F1FF;
   --sidebar-accent-foreground: #252A75;
-  --sidebar-border: #C8CCF5;
+  --sidebar-border: #E5E7EB;
   --sidebar-ring: #7B83EB;
 
   --light: var(--brand);

@@ -38,10 +38,10 @@ export function AppShell({ children, embedded = false, header, notice, sidebar, 
           <>
             <ResizablePanel
               sx={app.minZero}
-              defaultSize="18rem"
+              defaultSize="13.5rem"
               id="supadrive-sidebar"
-              maxSize="22rem"
-              minSize="16rem"
+              maxSize="18rem"
+              minSize="12rem"
             >
               <Sidebar
                 sx={app.fullHeight}
