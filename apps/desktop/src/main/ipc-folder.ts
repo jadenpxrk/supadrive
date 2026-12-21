@@ -79,10 +79,14 @@ export function registerFolderIpc(): void {
               if (current.filespaceID !== scope.fileSpaceID || current.sessionToken !== scope.sessionToken) return controller.abort();
               if (!sender.isDestroyed()) sender.send("supadrive:spaceChanged", id);
             });
-          } catch {}
-          await delay(1_000, undefined, { signal: controller.signal });
+          } catch (error) {
+            if (!controller.signal.aborted && !(error instanceof Error && error.name === "AbortError")) {
+              console.warn(`[space-watch-failed] filespace=${scope.fileSpaceID}`, error);
+            }
+          }
+          await delay(1_000, undefined, { signal: controller.signal }).catch(() => undefined);
         }
-      } catch {} finally {
+      } finally {
         sender.removeListener("destroyed", stop);
         if (watchers.get(sender.id)?.id === id) watchers.delete(sender.id);
       }

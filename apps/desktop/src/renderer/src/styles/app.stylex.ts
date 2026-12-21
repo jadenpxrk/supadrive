@@ -519,8 +519,8 @@ export const app = stylex.create({
   },
   thumbList: {
     display: "flex",
-    width: "2rem",
-    height: "2rem",
+    width: "1rem",
+    height: "1rem",
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",

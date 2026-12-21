@@ -1,4 +1,5 @@
 import { Image, Skeleton, sx } from "@supadrive/ui";
+import { IconFile } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 
 import type { SpaceEntry } from "../../../shared/product-types";
@@ -77,7 +78,9 @@ export function SpaceFileThumbnail({
         />
       ) : loading ? (
         <Skeleton sx={app.fill} />
-      ) : null}
+      ) : (
+        <IconFile {...sx(variant === "list" ? app.iconMuted : app.galleryIcon)} />
+      )}
     </div>
   );
 }

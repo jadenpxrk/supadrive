@@ -222,7 +222,9 @@ export function registerIpc(): void {
       let localStatus: Awaited<ReturnType<typeof service.status>> | null = null;
       try {
         localStatus = await service.status();
-      } catch {}
+      } catch (error) {
+        console.warn(`[folder-delete-status-failed] filespace=${input.filespaceID}`, error);
+      }
       if (!localStatus || localStatus.state !== "notPrepared") {
         await service.disconnect();
       }

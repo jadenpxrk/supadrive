@@ -99,7 +99,11 @@ export class FolderService {
         if (info.isFile()) {
           sources.push(path);
         }
-      } catch {}
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          console.warn(`[folder-import-stat-failed] path=${path}`, error);
+        }
+      }
     }
     if (sources.length === 0) {
       return [];
@@ -405,7 +409,11 @@ async function readMountDirectory(
           kind: info.isDirectory() ? "directory" : "file",
           sizeBytes: info.isDirectory() ? 0 : Math.max(0, info.size),
         });
-      } catch {}
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          console.warn(`[folder-entry-stat-failed] path=${joinSpacePath(spacePath, name)}`, error);
+        }
+      }
     }
     return { entries };
   } catch (error) {
@@ -505,7 +513,11 @@ async function copySpaceFileForThumbnail(directory: string, absolute: string, si
     if (existing.isFile()) {
       existingSize = existing.size;
     }
-  } catch {}
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn(`[thumbnail-cache-stat-failed] path=${localPath}`, error);
+    }
+  }
   await cleanupThumbnailCache(directory, localPath, Math.max(0, size - existingSize));
   try {
     await copyFile(absolute, localPath);
