@@ -4,18 +4,21 @@ import type { StorageDefaults } from "./account-store.js";
 import type { FileSpaceItemMutationHost } from "./file-space-item-mutations.js";
 import { DEFAULT_BRANCH_ID, itemNameKey, type CommittedItemMutation, type PendingFileUpload, type UploadingItemMutation } from "./file-space-store.js";
 import {
+  fileSpaceItemColumns,
+  fileSpaceItemFromRow,
+  prefixedID,
+  type FileSpaceItemRow,
+} from "./postgres-account-rows.js";
+import {
   advanceRevision,
   currentRevision,
   deleteTombstone,
   effectiveItemsForBranch,
-  fileSpaceItemColumns,
-  fileSpaceItemFromRow,
   insertChange,
   insertFileSpaceItem,
   insertIdempotency,
   insertTombstone,
   isDescendant,
-  prefixedID,
   readIdempotency,
   recordGarbageCandidates,
   refreshedUploadingReplay,
@@ -24,8 +27,7 @@ import {
   requireTeamQuota,
   setBranchHead,
   updateStoredItem,
-  type FileSpaceItemRow,
-} from "./postgres-account-rows.js";
+} from "./postgres-item-storage.js";
 
 export function postgresItemMutationHost(
   client: Queryable,

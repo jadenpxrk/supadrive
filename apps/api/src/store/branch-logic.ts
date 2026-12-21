@@ -407,3 +407,94 @@ export function isItemNeededByActiveChildBranches(input: {
   }
   return false;
 }
+
+export function buildVersionEntry(
+  id: string,
+  item: FileSpaceItem,
+  revision: number,
+  now: Date,
+): FileVersionEntry {
+  const branchID = item.branchID ?? DEFAULT_BRANCH_ID;
+  const createdAt = item.modifiedAt || now.toISOString();
+  return {
+    id,
+    fileSpaceID: item.fileSpaceID,
+    branchID,
+    itemID: item.id,
+    version: item.version,
+    revision,
+    name: item.name,
+    parentItemID: item.parentItemID,
+    kind: item.kind,
+    ...(item.sizeBytes === undefined ? {} : { sizeBytes: item.sizeBytes }),
+    ...(item.contentType === undefined ? {} : { contentType: item.contentType }),
+    ...(item.mode === undefined ? {} : { mode: item.mode }),
+    ...(item.linkTarget === undefined ? {} : { linkTarget: item.linkTarget }),
+    ...(item.objectKey === undefined ? {} : { objectKey: item.objectKey }),
+    ...(item.objectETag === undefined ? {} : { objectETag: item.objectETag }),
+    ...(item.objectVersionID === undefined ? {} : { objectVersionID: item.objectVersionID }),
+    ...(item.contentSha256 === undefined ? {} : { contentSha256: item.contentSha256 }),
+    ...(item.encrypted === undefined ? {} : { encrypted: item.encrypted }),
+    ...(item.encryptionIV === undefined ? {} : { encryptionIV: item.encryptionIV }),
+    ...(item.dekVersion === undefined ? {} : { dekVersion: item.dekVersion }),
+    ...(item.slabOffset === undefined ? {} : { slabOffset: item.slabOffset }),
+    ...(item.slabLength === undefined ? {} : { slabLength: item.slabLength }),
+    ...(item.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: item.chunkSizeBytes }),
+    ...(item.chunks === undefined ? {} : { chunks: item.chunks }),
+    createdAt,
+  };
+}
+
+export function sortBranches(branches: BranchSummary[]): BranchSummary[] {
+  return [...branches].sort((a, b) => (
+    a.id === DEFAULT_BRANCH_ID
+      ? -1
+      : b.id === DEFAULT_BRANCH_ID
+        ? 1
+        : a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+  ));
+}
+
+export function selectVersionsToRemove(input: {
+  allVersions: FileVersionEntry[];
+  activeBranches: Map<string, BranchSummary>;
+  deleteMaxByItem: Map<string, number>;
+  shouldConsider: (itemID: string) => boolean;
+}): FileVersionEntry[] {
+  const minRevByItem = new Map<string, number>();
+  for (const version of input.allVersions) {
+    const prev = minRevByItem.get(version.itemID);
+    if (prev === undefined || version.revision < prev) {
+      minRevByItem.set(version.itemID, version.revision);
+    }
+  }
+  return input.allVersions.filter((version) => {
+    if (!input.shouldConsider(version.itemID)) return false;
+    return !isItemNeededByActiveChildBranches({
+      branches: input.activeBranches,
+      itemBranchID: version.branchID,
+      itemMinRevision: minRevByItem.get(version.itemID) ?? version.revision,
+      itemDeleteRevision: input.deleteMaxByItem.get(version.itemID) ?? null,
+    });
+  });
+}
+
+export function buildRevertedItem(input: {
+  target: FileVersionEntry;
+  current: FileSpaceItem;
+  id: string;
+  branchID: string;
+  originItemID?: string | null;
+  nextVersion: number;
+  nowISO: string;
+}): FileSpaceItem {
+  return {
+    ...itemFromVersion(input.target, input.originItemID),
+    id: input.id,
+    branchID: input.branchID,
+    parentItemID: input.current.parentItemID,
+    name: input.current.name,
+    version: input.nextVersion,
+    modifiedAt: input.nowISO,
+  };
+}

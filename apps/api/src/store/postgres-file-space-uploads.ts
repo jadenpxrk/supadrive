@@ -8,7 +8,7 @@ import type {
 } from "./file-space-store.js";
 import * as itemMutations from "./file-space-item-mutations.js";
 import { postgresItemMutationHost } from "./postgres-item-mutation-host.js";
-import { readIdempotency } from "./postgres-account-rows.js";
+import { readIdempotency } from "./postgres-item-storage.js";
 import { PostgresAccountStoreCore } from "./postgres-account-core.js";
 
 export class PostgresFileSpaceUploads extends PostgresAccountStoreCore {

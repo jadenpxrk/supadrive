@@ -34,11 +34,11 @@ import {
 } from "./folder-access.js";
 import { planLimits } from "./workspace-plan.js";
 import { accessSatisfies, inviteStatus } from "./workspace-membership.js";
+import { isValidResolvedContext, itemObjectReferences } from "./store-helpers.js";
 import {
   fileSpaceColumns,
   fileSpaceFromRow,
   iso,
-  recordGarbageObjectKeys,
   sessionFromRow,
   teamFromRow,
   userFromRow,
@@ -52,6 +52,7 @@ import {
   type UserRow,
   type WorkspaceRow,
 } from "./postgres-account-rows.js";
+import { recordGarbageObjectKeys } from "./postgres-item-storage.js";
 import { DEFAULT_BRANCH_ID } from "./file-space-store.js";
 
 const RECENT_REVISION_TTL_MS = 2_000;
@@ -347,14 +348,7 @@ export class PostgresAccountStoreCore {
     resolvedContext?: StorageGrantContext;
   }): Promise<StorageGrantContext> {
     const minAccess = input.minAccess ?? "write";
-    if (
-      input.resolvedContext
-      && input.resolvedContext.team.id === input.teamID
-      && input.resolvedContext.workspace.id === input.workspaceID
-      && input.resolvedContext.fileSpace.id === input.fileSpaceID
-      && (input.branchID === undefined || !input.resolvedContext.accessKeyBranchID || input.resolvedContext.accessKeyBranchID === input.branchID)
-      && accessSatisfies(input.resolvedContext.verifiedMinAccess ?? "read", minAccess)
-    ) {
+    if (isValidResolvedContext(input.resolvedContext, input, minAccess)) {
       return input.resolvedContext;
     }
     if (isAccessKeyToken(input.token)) {
@@ -784,25 +778,25 @@ export class PostgresAccountStoreCore {
           SELECT object_key, object_version_id, bucket, region, endpoint, chunks
           FROM supadrive_file_space_items WHERE file_space_id = $1
         `, [space.id])).rows;
-        const references = items.flatMap((item) => [
-          ...(item.object_key ? [{ key: item.object_key, versionID: item.object_version_id ?? "" }] : []),
-          ...(item.chunks ?? []).flatMap((chunk) => typeof chunk.key === "string"
-            ? [{ key: chunk.key, versionID: "" }]
-            : []),
-        ]);
+        const references = items.flatMap((item) => itemObjectReferences({
+          objectKey: item.object_key,
+          objectVersionID: item.object_version_id,
+          chunks: item.chunks as Array<Record<string, unknown>> | null,
+        }));
         const versionRows = (await client.query<{
           object_key: string | null;
           object_version_id: string | null;
-          chunks: Array<{ key?: unknown }> | null;
+          chunks: Array<Record<string, unknown>> | null;
         }>(`
           SELECT object_key, object_version_id, chunks
           FROM supadrive_file_versions WHERE file_space_id = $1
         `, [space.id])).rows;
         for (const v of versionRows) {
-          if (v.object_key) references.push({ key: v.object_key, versionID: v.object_version_id ?? "" });
-          for (const chunk of v.chunks ?? []) {
-            if (typeof chunk.key === "string") references.push({ key: chunk.key, versionID: "" });
-          }
+          references.push(...itemObjectReferences({
+            objectKey: v.object_key,
+            objectVersionID: v.object_version_id,
+            chunks: v.chunks,
+          }));
         }
         const uploads = (await client.query<{ upload: PendingFileUpload }>(`
           SELECT upload FROM supadrive_file_space_uploads WHERE file_space_id = $1

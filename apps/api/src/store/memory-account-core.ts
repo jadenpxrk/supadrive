@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import type {
   FileSpaceAccess,
   LoginResponse,
@@ -30,12 +28,19 @@ import type { FileSpaceItem } from "../contracts/files.js";
 import type { BranchSummary, FileVersionEntry } from "../contracts/branches.js";
 import {
   branchAncestorChain,
+  buildVersionEntry,
   collectItemObjectKeys,
-  isItemNeededByActiveChildBranches,
   resolveEffectiveItems,
+  selectVersionsToRemove,
   type BlobRecord,
   type BranchTombstone,
 } from "./branch-logic.js";
+import {
+  isObjectKeyUnderPrefix,
+  isValidResolvedContext,
+  itemObjectReferences,
+  prefixedID,
+} from "./store-helpers.js";
 import type { FileSpaceItemMutationHost } from "./file-space-item-mutations.js";
 import type { FileSpaceGarbageCandidate } from "./file-space-store.js";
 import {
@@ -50,9 +55,7 @@ import {
   type UploadingItemMutation,
 } from "./file-space-store.js";
 
-export function prefixedID(prefix: string): string {
-  return `${prefix}_${randomUUID().replaceAll("-", "")}`;
-}
+export { prefixedID } from "./store-helpers.js";
 
 export class MemoryAccountStoreCore {
   protected readonly fileSpaceRevisions = new Map<string, number>();
@@ -158,14 +161,7 @@ export class MemoryAccountStoreCore {
     resolvedContext?: StorageGrantContext;
   }): Promise<StorageGrantContext> {
     const minAccess = input.minAccess ?? "write";
-    if (
-      input.resolvedContext
-      && input.resolvedContext.team.id === input.teamID
-      && input.resolvedContext.workspace.id === input.workspaceID
-      && input.resolvedContext.fileSpace.id === input.fileSpaceID
-      && (input.branchID === undefined || !input.resolvedContext.accessKeyBranchID || input.resolvedContext.accessKeyBranchID === input.branchID)
-      && accessSatisfies(input.resolvedContext.verifiedMinAccess ?? "read", minAccess)
-    ) {
+    if (isValidResolvedContext(input.resolvedContext, input, minAccess)) {
       return input.resolvedContext;
     }
     if (isAccessKeyToken(input.token)) {
@@ -632,34 +628,7 @@ export class MemoryAccountStoreCore {
   }
 
   protected registerVersionInMemory(item: FileSpaceItem, revision: number, now: Date): FileVersionEntry {
-    const createdAt = item.modifiedAt || now.toISOString();
-    const version: FileVersionEntry = {
-      id: prefixedID("ver"),
-      fileSpaceID: item.fileSpaceID,
-      branchID: item.branchID ?? DEFAULT_BRANCH_ID,
-      itemID: item.id,
-      version: item.version,
-      revision,
-      name: item.name,
-      parentItemID: item.parentItemID,
-      kind: item.kind,
-      ...(item.sizeBytes === undefined ? {} : { sizeBytes: item.sizeBytes }),
-      ...(item.contentType === undefined ? {} : { contentType: item.contentType }),
-      ...(item.mode === undefined ? {} : { mode: item.mode }),
-      ...(item.linkTarget === undefined ? {} : { linkTarget: item.linkTarget }),
-      ...(item.objectKey === undefined ? {} : { objectKey: item.objectKey }),
-      ...(item.objectETag === undefined ? {} : { objectETag: item.objectETag }),
-      ...(item.objectVersionID === undefined ? {} : { objectVersionID: item.objectVersionID }),
-      ...(item.contentSha256 === undefined ? {} : { contentSha256: item.contentSha256 }),
-      ...(item.encrypted === undefined ? {} : { encrypted: item.encrypted }),
-      ...(item.encryptionIV === undefined ? {} : { encryptionIV: item.encryptionIV }),
-      ...(item.dekVersion === undefined ? {} : { dekVersion: item.dekVersion }),
-      ...(item.slabOffset === undefined ? {} : { slabOffset: item.slabOffset }),
-      ...(item.slabLength === undefined ? {} : { slabLength: item.slabLength }),
-      ...(item.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: item.chunkSizeBytes }),
-      ...(item.chunks === undefined ? {} : { chunks: item.chunks }),
-      createdAt,
-    };
+    const version = buildVersionEntry(prefixedID("ver"), item, revision, now);
     this.fileVersions.push(version);
     for (const { key, sizeBytes } of collectItemObjectKeys(item)) {
       const blobKey = `${item.fileSpaceID}\0${key}`;
@@ -838,22 +807,11 @@ export class MemoryAccountStoreCore {
         deleteMaxByItem.set(change.itemID, change.revision);
       }
     }
-    const minRevByItem = new Map<string, number>();
-    for (const v of this.fileVersions) {
-      if (v.fileSpaceID !== fileSpaceID) continue;
-      const prev = minRevByItem.get(v.itemID);
-      if (prev === undefined || v.revision < prev) minRevByItem.set(v.itemID, v.revision);
-    }
-    const versionsToRemove = this.fileVersions.filter((v) => {
-      if (v.fileSpaceID !== fileSpaceID) return false;
-      if (this.fileSpaceItems.has(v.itemID)) return false;
-      const deleteRev = deleteMaxByItem.get(v.itemID) ?? null;
-      return !isItemNeededByActiveChildBranches({
-        branches: activeBranches,
-        itemBranchID: v.branchID,
-        itemMinRevision: minRevByItem.get(v.itemID) ?? v.revision,
-        itemDeleteRevision: deleteRev,
-      });
+    const versionsToRemove = selectVersionsToRemove({
+      allVersions: this.fileVersions.filter((v) => v.fileSpaceID === fileSpaceID),
+      activeBranches,
+      deleteMaxByItem,
+      shouldConsider: (itemID) => !this.fileSpaceItems.has(itemID),
     });
     this.decrementVersionBlobRefsInMemory(fileSpaceID, versionsToRemove, now, fallbackStorage, reason);
   }
@@ -969,19 +927,16 @@ export class MemoryAccountStoreCore {
           if (upload.fileSpaceID !== fileSpaceID) continue;
           for (const objectKey of pendingUploadObjectKeys(upload)) currentKeys.add(objectKey);
         }
-        const references: Array<{ objectKey: string; objectVersionID?: string }> = [
-          ...(item.objectKey ? [{ objectKey: item.objectKey, objectVersionID: item.objectVersionID }] : []),
-          ...(item.chunks ?? []).flatMap((chunk) => typeof chunk.key === "string" ? [{ objectKey: chunk.key }] : []),
-        ];
+        const references = itemObjectReferences(item);
         for (const reference of references) {
-          if (currentKeys.has(reference.objectKey)) continue;
+          if (currentKeys.has(reference.key)) continue;
           this.enqueueGarbageCandidate({
             fileSpaceID,
             teamID: garbageStorage.teamID,
             storage: garbageStorage.storage,
             storagePrefix: garbageStorage.storagePrefix,
-            objectKey: reference.objectKey,
-            objectVersionID: reference.objectVersionID,
+            objectKey: reference.key,
+            objectVersionID: reference.versionID,
             reason,
             now,
           });
@@ -1057,9 +1012,4 @@ export class MemoryAccountStoreCore {
     }
     return false;
   }
-}
-
-function isObjectKeyUnderPrefix(objectKey: string, prefix: string): boolean {
-  const normalizedPrefix = prefix.replace(/^\/+|\/+$/g, "");
-  return normalizedPrefix.length > 0 && objectKey.startsWith(`${normalizedPrefix}/`);
 }

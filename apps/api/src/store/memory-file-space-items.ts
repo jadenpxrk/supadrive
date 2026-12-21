@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 import type { FileSpaceAccess } from "../contracts/account.js";
 import { type ResolvedFileSpaceItemLink, type StorageDefaults, type StorageGrantContext } from "./account-store.js";
@@ -8,12 +8,20 @@ import type { BranchSummary, FileVersionEntry, LandBranchPreview, LandBranchResu
 import { branchSlugSchema } from "../contracts/branches.js";
 import {
   branchAncestorChain,
+  buildRevertedItem,
   collectItemObjectKeys,
   computeLandPlan,
-  landPreview,
   isItemNeededByActiveChildBranches,
-  itemFromVersion,
+  landPreview,
+  selectVersionsToRemove,
+  sortBranches,
 } from "./branch-logic.js";
+import {
+  buildLandedCreatedItem,
+  buildLandedUpdatedItem,
+  nextGarbageRetryAt,
+  principalScopeHashValue,
+} from "./store-helpers.js";
 import * as itemMutations from "./file-space-item-mutations.js";
 import {
   BranchConflictError,
@@ -77,8 +85,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
     await this.runItemMutation(async () => {
       const candidate = this.garbageCandidates.find((current) => this.sameGarbageCandidate(current, input.candidate));
       if (!candidate || candidate.completedAt || candidate.claimToken !== input.candidate.claimToken) return;
-      const delay = Math.min(60 * 60 * 1_000, 30 * 1_000 * 2 ** Math.min(candidate.attempts, 10));
-      candidate.nextAttemptAt = new Date(input.now.getTime() + delay).toISOString();
+      candidate.nextAttemptAt = nextGarbageRetryAt(candidate.attempts, input.now);
       delete candidate.claimToken;
       delete candidate.claimExpiresAt;
       candidate.lastError = input.error.slice(0, 1_000);
@@ -249,22 +256,12 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
           }
         }
       }
-      const minRevByItem = new Map<string, number>();
-      for (const v of this.fileVersions) {
-        if (v.fileSpaceID !== input.fileSpaceID) continue;
-        const prev = minRevByItem.get(v.itemID);
-        if (prev === undefined || v.revision < prev) minRevByItem.set(v.itemID, v.revision);
-      }
       const trashedIDs = new Set(trashed.map((item) => item.id));
-      const versionsToRemove = this.fileVersions.filter((v) => {
-        if (v.fileSpaceID !== input.fileSpaceID || !trashedIDs.has(v.itemID)) return false;
-        const deleteRev = deleteMaxByItem.get(v.itemID) ?? null;
-        return !isItemNeededByActiveChildBranches({
-          branches: activeBranches,
-          itemBranchID: v.branchID,
-          itemMinRevision: minRevByItem.get(v.itemID) ?? v.revision,
-          itemDeleteRevision: deleteRev,
-        });
+      const versionsToRemove = selectVersionsToRemove({
+        allVersions: this.fileVersions.filter((v) => v.fileSpaceID === input.fileSpaceID),
+        activeBranches,
+        deleteMaxByItem,
+        shouldConsider: (itemID) => trashedIDs.has(itemID),
       });
       this.decrementVersionBlobRefsInMemory(input.fileSpaceID, versionsToRemove, input.now, input.storage, "deleted");
       const versionedItemIDs = new Set(this.fileVersions.filter((v) => v.fileSpaceID === input.fileSpaceID).map((v) => v.itemID));
@@ -538,8 +535,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
   async listBranches(input: FileSpaceScopeInput): Promise<BranchSummary[]> {
     await this.storageGrantContext({ ...input, minAccess: "read" });
     await this.waitForItemMutations();
-    return [...this.activeBranchesForSpace(input.fileSpaceID).values()]
-      .sort((a, b) => (a.id === DEFAULT_BRANCH_ID ? -1 : b.id === DEFAULT_BRANCH_ID ? 1 : a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)));
+    return sortBranches([...this.activeBranchesForSpace(input.fileSpaceID).values()]);
   }
 
   async deleteBranch(input: FileSpaceScopeInput & { branchID: string }): Promise<void> {
@@ -665,36 +661,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
         const resolvedParent = sourceItem.parentItemID
           ? (sourceToTargetID.get(sourceItem.parentItemID) ?? targetLogicalByID.get(sourceItem.parentItemID) ?? sourceItem.parentItemID)
           : null;
-        const nextItem: FileSpaceItem = {
-          ...targetItem,
-          name: sourceItem.name,
-          parentItemID: resolvedParent,
-          kind: sourceItem.kind,
-          ...(sourceItem.mode === undefined ? {} : { mode: sourceItem.mode }),
-          ...(sourceItem.linkTarget === undefined ? {} : { linkTarget: sourceItem.linkTarget }),
-          ...(sourceItem.sizeBytes === undefined ? {} : { sizeBytes: sourceItem.sizeBytes }),
-          ...(sourceItem.contentType === undefined ? {} : { contentType: sourceItem.contentType }),
-          ...(sourceItem.objectKey === undefined ? {} : { objectKey: sourceItem.objectKey }),
-          ...(sourceItem.objectETag === undefined ? {} : { objectETag: sourceItem.objectETag }),
-          ...(sourceItem.objectVersionID === undefined ? {} : { objectVersionID: sourceItem.objectVersionID }),
-          ...(sourceItem.contentSha256 === undefined ? {} : { contentSha256: sourceItem.contentSha256 }),
-          ...(sourceItem.encrypted === undefined ? {} : { encrypted: sourceItem.encrypted }),
-          ...(sourceItem.encryptionIV === undefined ? {} : { encryptionIV: sourceItem.encryptionIV }),
-          ...(sourceItem.dekVersion === undefined ? {} : { dekVersion: sourceItem.dekVersion }),
-          ...(sourceItem.slabOffset === undefined ? {} : { slabOffset: sourceItem.slabOffset }),
-          ...(sourceItem.slabLength === undefined ? {} : { slabLength: sourceItem.slabLength }),
-          ...(sourceItem.chunkSizeBytes === undefined ? {} : { chunkSizeBytes: sourceItem.chunkSizeBytes }),
-          ...(sourceItem.chunks === undefined ? {} : { chunks: sourceItem.chunks }),
-          version: targetItem.version + 1,
-          modifiedAt: nowISO,
-        };
-        if (sourceItem.slabOffset === undefined) {
-          delete nextItem.slabOffset;
-          delete nextItem.slabLength;
-        }
-        if (sourceItem.encrypted === undefined) delete nextItem.encrypted;
-        if (sourceItem.encryptionIV === undefined) delete nextItem.encryptionIV;
-        if (sourceItem.dekVersion === undefined) delete nextItem.dekVersion;
+        const nextItem = buildLandedUpdatedItem(sourceItem, targetItem, resolvedParent, nowISO);
         revision += 1;
         this.fileSpaceItems.set(nextItem.id, nextItem);
         this.registerVersionInMemory(nextItem, revision, input.now);
@@ -715,15 +682,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
         const resolvedParent = sourceItem.parentItemID
           ? (sourceToTargetID.get(sourceItem.parentItemID) ?? this.fileSpaceItems.get(sourceItem.parentItemID)?.originItemID ?? sourceItem.parentItemID)
           : null;
-        const created: FileSpaceItem = {
-          ...sourceItem,
-          id: newID,
-          branchID: targetBranchID,
-          parentItemID: resolvedParent,
-          version: 1,
-          modifiedAt: nowISO,
-        };
-        delete created.originItemID;
+        const created = buildLandedCreatedItem(sourceItem, newID, targetBranchID, resolvedParent, nowISO);
         revision += 1;
         this.fileSpaceItems.set(created.id, created);
         this.registerVersionInMemory(created, revision, input.now);
@@ -824,15 +783,15 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
       const nextVersion = Math.max(current.version, ...versions.map((v) => v.version)) + 1;
       const revision = (this.fileSpaceRevisions.get(input.fileSpaceID) ?? 0) + 1;
       const originItemID = isCOW ? (current.originItemID ?? current.id) : current.originItemID;
-      const nextItem: FileSpaceItem = {
-        ...itemFromVersion(target, originItemID),
+      const nextItem: FileSpaceItem = buildRevertedItem({
+        target,
+        current,
         id: isCOW ? prefixedID("item") : current.id,
         branchID,
-        parentItemID: current.parentItemID,
-        name: current.name,
-        version: nextVersion,
-        modifiedAt: input.now.toISOString(),
-      };
+        originItemID,
+        nextVersion,
+        nowISO: input.now.toISOString(),
+      });
       this.fileSpaceItems.set(nextItem.id, nextItem);
       this.fileSpaceRevisions.set(input.fileSpaceID, revision);
       this.registerVersionInMemory(nextItem, revision, input.now);
@@ -847,11 +806,7 @@ export class MemoryFileSpaceItems extends MemoryFileSpaceUploads {
     if (context.fullSpaceAccess) {
       return "full";
     }
-    const grants = [...this.folderGrantsFor(input.fileSpaceID, context.user.id).entries()]
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([folderID, access]) => `${folderID}:${access}`)
-      .join(",");
-    return createHash("sha256").update(`${context.user.id}|${grants}`).digest("hex").slice(0, 16);
+    return principalScopeHashValue(context.user.id, this.folderGrantsFor(input.fileSpaceID, context.user.id));
   }
 
   async setFileSpaceItemGrant(input: {

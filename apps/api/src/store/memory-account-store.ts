@@ -36,11 +36,10 @@ import {
   type TeamStorageConfigRecord,
 } from "./account-store.js";
 import {
-  includedStorageBytes,
   inviteExpiry,
-  planLimits,
   quotaAfterMemberJoin,
 } from "./workspace-plan.js";
+import { itemObjectReferences, teamUsageSummary } from "./store-helpers.js";
 import {
   canManageTeam,
   defaultGrantAccess,
@@ -375,32 +374,26 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
         if (!garbageStorage) continue;
         const items = [...this.fileSpaceItems.values()].filter((item) => item.fileSpaceID === fileSpaceID);
         for (const item of items) {
-          const references = [
-            ...(item.objectKey ? [{ objectKey: item.objectKey, objectVersionID: item.objectVersionID }] : []),
-            ...(item.chunks ?? []).flatMap((chunk) => typeof chunk.key === "string" ? [{ objectKey: chunk.key }] : []),
-          ];
-          for (const reference of references) this.enqueueGarbageCandidate({
+          for (const reference of itemObjectReferences(item)) this.enqueueGarbageCandidate({
             fileSpaceID,
             teamID: garbageStorage.teamID,
             storage: garbageStorage.storage,
             storagePrefix: garbageStorage.storagePrefix,
-            ...reference,
+            objectKey: reference.key,
+            ...(reference.versionID ? { objectVersionID: reference.versionID } : {}),
             reason: "filespace_deleted",
             now,
           });
         }
         for (const version of this.fileVersions) {
           if (version.fileSpaceID !== fileSpaceID) continue;
-          const references = [
-            ...(version.objectKey ? [{ objectKey: version.objectKey, objectVersionID: version.objectVersionID }] : []),
-            ...(version.chunks ?? []).flatMap((chunk) => typeof chunk.key === "string" ? [{ objectKey: chunk.key }] : []),
-          ];
-          for (const reference of references) this.enqueueGarbageCandidate({
+          for (const reference of itemObjectReferences(version)) this.enqueueGarbageCandidate({
             fileSpaceID,
             teamID: garbageStorage.teamID,
             storage: garbageStorage.storage,
             storagePrefix: garbageStorage.storagePrefix,
-            ...reference,
+            objectKey: reference.key,
+            ...(reference.versionID ? { objectVersionID: reference.versionID } : {}),
             reason: "filespace_deleted",
             now,
           });
@@ -529,22 +522,11 @@ export class MemoryAccountStore extends MemoryFileSpaceItems implements AccountS
       .filter((invite) => invite.teamID === team.id && !invite.acceptedAt)
       .map((invite) => this.toTeamInvite(invite, team.name, input.now));
     const usedBytes = this.usedBytesForTeam(team.id);
-    const limits = planLimits(team.plan);
     return {
       team,
       currentUserID: currentUser.id,
       currentUserRole: role,
-      usage: {
-        plan: team.plan,
-        planID: limits.id,
-        planName: limits.name,
-        memberCount: members.length,
-        maxMembers: limits.maxMembers,
-        usedBytes,
-        includedBytes: includedStorageBytes(team.plan, members.length),
-        quotaBytes: team.quotaBytes,
-        maxBytes: limits.maxBytes,
-      },
+      usage: teamUsageSummary(team, members.length, usedBytes),
       members,
       invites,
     };
