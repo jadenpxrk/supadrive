@@ -3,21 +3,21 @@ import { pageContainerClass } from "@/lib/layout";
 const architectureSteps = [
   {
     step: "01",
-    title: "Control plane in Postgres",
+    title: "Team mode or direct bucket mode",
     description:
-      "The TypeScript Hono API tracks directory metadata, branch pointers, version history, refcounted blobs, access keys, and short-lived storage grants.",
+      "Run the Supadrive server when machines share folders and need live updates, file locks, desktop apps, and MCP, or point the CLI straight at an S3 or R2 bucket with no database to manage.",
   },
   {
     step: "02",
-    title: "Direct object storage transfers",
+    title: "Files stream straight to your bucket",
     description:
-      "Large reads and writes stream directly between the client and S3 or Cloudflare R2 using presigned URLs or short-lived grants, keeping data off the API server.",
+      "Large files transfer directly between your machine and Amazon S3 or Cloudflare R2, and small files bundle together automatically for fast cloud uploads.",
   },
   {
     step: "03",
-    title: "Local writeback and batched uploads",
+    title: "Local speed with your choice of sync",
     description:
-      "The Go POSIX engine caches metadata and dirty writes locally, coalesces repeated updates to the same path, and flushes small-file operations in batches.",
+      "Local caching keeps reads and writes snappy. Pick crash-safe saves when teammates and agents share files, or fast in-memory saves for throwaway cloud sandboxes.",
   },
 ];
 
@@ -52,11 +52,11 @@ export default function Architecture() {
             Architecture and benchmarks
           </p>
           <h2 className="text-2xl leading-tight font-medium tracking-tight text-balance sm:text-3xl">
-            Fast paths for POSIX workloads, transparent numbers you run yourself.
+            Built for speed, with benchmarks you can run yourself.
           </h2>
           <p className="text-muted-foreground text-sm leading-relaxed sm:text-base">
             We publish the benchmark harness directly in the repository instead
-            of cherry-picked marketing charts. Run it against your own mount,
+            of cherry-picked marketing charts. Run it against your own drive,
             bucket region, and durability target.
           </p>
         </div>
@@ -92,7 +92,7 @@ export default function Architecture() {
                   Use <code className="text-foreground font-mono text-xs">runtime/cmd/supadrive-bench</code>{" "}
                   for file I/O latency and throughput with JSON output, and{" "}
                   <code className="text-foreground font-mono text-xs">runtime/bench/compile-bench.sh</code>{" "}
-                  for multi-package Go build wall time inside a mounted folder.
+                  for multi-package Go build wall time inside a Supadrive folder.
                 </p>
               </div>
               <pre className="overflow-x-auto rounded-md bg-[#111322] p-4 font-mono text-[13px] leading-relaxed text-[#E6E8F7]">

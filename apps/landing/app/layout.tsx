@@ -45,7 +45,7 @@ export const metadata: Metadata = {
         url: siteConfig.ogImage,
         width: 1200,
         height: 630,
-        alt: `${siteConfig.name}, the shared POSIX filesystem for agents and large files`,
+        alt: `${siteConfig.name}, cloud storage that works like a shared local folder`,
       },
     ],
   },

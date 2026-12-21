@@ -27,34 +27,38 @@ const useCases = [
   {
     id: "agents",
     icon: IconRobot,
-    label: "AI agent fleets and sandboxes",
-    title: "Give every ephemeral agent its own branch.",
+    label: "AI agents and cloud sandboxes",
+    title: "Give every agent its own branch, or connect a bucket with zero server.",
     description:
-      "Spawn parallel sandboxes against a shared drive without copying gigabytes of context. Each agent gets a copy-on-write branch and a scoped, expiring access key. When a task finishes, land the branch back onto main with conflict checks, or discard it.",
+      "Spin up parallel agents against a shared codebase without copying gigabytes to each box. Use team mode for live updates, file locks, and MCP tools, or connect sandboxes straight to an S3 or R2 bucket with no database to run.",
     bullets: [
-      "O(1) branch creation over refcounted content-addressed blobs",
-      "Read-only or read-write keys locked to a single drive or branch",
-      "HTTPS Files API fallback for containers without /dev/fuse",
-      "Per-file version history and revert for quick rollback",
+      "Instant isolated branches with conflict checks before merging back",
+      "Expiring, revocable keys locked to one drive or branch",
+      "Web API, TypeScript SDK, and MCP server for containers without local folders",
+      "Direct s3:// bucket mode for fast, low-cost cloud runners",
     ],
-    snippetTitle: "sandbox lifecycle",
-    snippet: `supadrive key create --name agent-42 --access write --branch agent-42 --expires-in 3600
+    snippetTitle: "agent workflow",
+    snippet: `# Team mode with isolated branch and expiring key
+supadrive key create --name agent-42 --access write --branch agent-42 --expires-in 3600
 supadrive branch create agent-42 --from main
 supadrive mount --key "$AGENT_42_KEY" --branch agent-42 /mnt/work
-supadrive branch land agent-42 --target main --strategy fail`,
+supadrive branch land agent-42 --target main --strategy fail
+
+# Direct bucket mode with no server or database
+supadrive mount s3://my-bucket/agent-42 /mnt/work`,
   },
   {
     id: "ci",
     icon: IconCpu,
     label: "Software builds and CI runners",
-    title: "Persistent build caches over a POSIX FUSE mount.",
+    title: "Shared build caches that behave like a local disk.",
     description:
-      "Mount shared toolchains, dependencies, and incremental build artifacts directly on Linux CI runners without custom cache tarballs. Local writeback queues coalesce repeated writes and batch small-file flushes to reduce object storage round trips.",
+      "Use shared dependencies and build caches directly on Linux CI runners instead of packing and unpacking giant cache archives. Small writes batch together automatically so builds stay quick.",
     bullets: [
-      "Pure-Go go-fuse/v2 mount with no cgo build requirements",
-      "Metadata caching and write coalescing in the Go POSIX engine",
-      "Direct-to-object-storage transfers for large artifacts",
-      "Benchmark with runtime/bench/compile-bench.sh on your runner",
+      "Single standalone binary for Linux servers and CI runners",
+      "Local caching and batched uploads cut down cloud round trips",
+      "Large build artifacts transfer straight to S3 or R2",
+      "Reproducible build benchmark included in the repo",
     ],
     snippetTitle: "ci runner",
     snippet: `supadrive mount --key "$CI_KEY" --cache-dir /tmp/sd-cache /mnt/cache
@@ -64,17 +68,17 @@ supadrive unmount /mnt/cache`,
   {
     id: "media",
     icon: IconMovie,
-    label: "Large media, 3D, and design workflows",
-    title: "Stream large assets with a 0-byte local footprint.",
+    label: "Large media, 3D, and design files",
+    title: "Work on massive projects without filling up your laptop.",
     description:
-      "Open video footage, 3D scenes, and design libraries natively on macOS 26+ through FSKit at /Volumes/<filespace-name>. Only the byte ranges your app requests are fetched on demand, and frequently used files can be pinned for offline access.",
+      "Open video footage, 3D scenes, and design libraries right in Finder on macOS. Only the parts your app reads are downloaded on demand, and you can pin active folders for offline work.",
     bullets: [
-      "Native Apple FSKit mount under /Volumes/<filespace-name>",
-      "On-demand byte-range streaming directly from object storage",
-      "Offline pinning managed through the Supadrive desktop app",
-      "Shared filespaces stay accessible to Linux render workers",
+      "Shows up natively in Finder on macOS with zero disk used upfront",
+      "Streams only the portions of large files an app actually opens",
+      "Pin folders offline from the desktop app",
+      "Share the exact same folder with Linux render machines",
     ],
-    snippetTitle: "macos mount path",
+    snippetTitle: "macos folder path",
     snippet: `/Volumes/Design Studio/
   renders/
   footage/
@@ -83,35 +87,36 @@ supadrive unmount /mnt/cache`,
   {
     id: "datasets",
     icon: IconDatabase,
-    label: "Datasets and batch processing",
-    title: "Share datasets across workers without full-copy staging.",
+    label: "Datasets and batch jobs",
+    title: "Share huge datasets across workers without copying them first.",
     description:
-      "Mount the same dataset read-only across batch workers so each job reads only the shards and byte ranges it processes. Write outputs to isolated worker branches and land completed artifacts cleanly when the job succeeds.",
+      "Open a dataset read-only across worker machines so each job reads only the slices it needs. Save results to a separate branch and merge them once the run passes.",
     bullets: [
-      "Read-only mounts and read-scoped keys protect source data",
-      "Byte-range reads avoid downloading entire archives upfront",
-      "Multipart prepare/finalize endpoints for large output files",
-      "No stale local staging copies left on worker disks",
+      "Read-only folders and keys protect source datasets",
+      "Partial reads skip downloading whole archives upfront",
+      "Resumable uploads handle large output files cleanly",
+      "No leftover copies clogging worker disks",
     ],
-    snippetTitle: "read-only worker mount",
+    snippetTitle: "read-only worker",
     snippet: `supadrive mount --key "$READ_ONLY_KEY" --read-only /mnt/datasets
 supadrive status --json`,
   },
   {
     id: "security",
     icon: IconShieldLock,
-    label: "Storage and security",
-    title: "Envelope encryption and your own object storage bucket.",
+    label: "Privacy and your own storage",
+    title: "End-to-end encryption on your own cloud bucket.",
     description:
-      "Keep ownership of your data by pointing Supadrive at your own Amazon S3 or Cloudflare R2 bucket. Blobs are encrypted with AES-256-GCM envelope encryption using a local master key or optional AWS KMS key wrapping.",
+      "Keep full ownership of your files in your own Amazon S3 or Cloudflare R2 bucket. Turn on built-in encryption with key rotation, or enable end-to-end encryption so even the server never sees your file names or contents.",
     bullets: [
-      "SDE1 AES-256-GCM envelopes with per-blob random IV and auth tag",
-      "Optional AWS KMS key wrapping for data encryption keys",
-      "Bring-your-own S3-compatible bucket (Amazon S3, Cloudflare R2)",
-      "Short-lived storage grants and revocable branch-scoped keys",
+      "Built-in encryption with optional AWS KMS and live key rotation",
+      "End-to-end encrypted mode with multi-device approval and recovery",
+      "Use your own Amazon S3 or Cloudflare R2 bucket",
+      "Revoke keys anytime to disconnect active machines immediately",
     ],
-    snippetTitle: "key management",
-    snippet: `supadrive key list --json
+    snippetTitle: "encryption & key management",
+    snippet: `supadrive drive keys init --recovery-file ./recovery.json
+supadrive key list --json
 supadrive key revoke <keyID>`,
   },
 ];
@@ -131,9 +136,9 @@ export default function UseCasesPage() {
                 One shared filesystem across sandboxes, CI, and desktops.
               </h1>
               <p className="text-muted-foreground text-base leading-relaxed">
-                Supadrive brings POSIX mounts, copy-on-write branching, and
-                direct S3-compatible transfers to workflows where copying files
-                to every machine does not scale.
+                Supadrive brings shared cloud folders, instant branching, and
+                direct S3 and R2 streaming to workflows where copying files to
+                every machine does not scale.
               </p>
               <div className="flex flex-wrap gap-2 pt-2">
                 {useCases.map((uc) => (
@@ -208,7 +213,7 @@ export default function UseCasesPage() {
             <div className="flex flex-col gap-1.5">
               <h2 className="text-xl font-medium">Explore the architecture</h2>
               <p className="text-muted-foreground text-sm">
-                Read how the control plane, Go runtime, and FSKit extension fit
+                Read how the server, CLI, desktop app, and direct bucket mode fit
                 together.
               </p>
             </div>

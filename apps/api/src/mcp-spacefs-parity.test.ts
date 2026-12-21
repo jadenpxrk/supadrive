@@ -129,7 +129,7 @@ async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, needle
   return text;
 }
 
-describe.each(["memory", "postgres"] as const)("SpaceFS parity (%s store)", (kind) => {
+describe.each(["memory", "postgres"] as const)("Files, keys, and MCP parity (%s store)", (kind) => {
   it("issues attenuated child keys, cascades revocation, and emits key_revoked over SSE", async () => {
     const h = await createHarness(kind);
     try {

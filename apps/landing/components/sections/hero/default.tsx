@@ -12,7 +12,7 @@ interface HeroProps {
 }
 
 export default function Hero({
-  title = "The shared POSIX filesystem for agents and large files.",
+  title = "Cloud storage that works like a shared local folder.",
   className,
 }: HeroProps) {
   return (
@@ -28,11 +28,14 @@ export default function Hero({
 
           <div className="text-muted-foreground flex max-w-2xl flex-col gap-3 text-base leading-relaxed">
             <p>
-              Infinite space on any machine, backed by object storage. Shared
-              drives for Linux sandboxes and macOS.
+              Use S3 or Cloudflare R2 like a local folder on any Mac, Linux
+              machine, or cloud sandbox without filling up your disk. Give every
+              AI agent its own branch, share live folders with teammates, or
+              connect straight to a bucket with no server to run.
             </p>
             <p className="text-sm">
-              Linux FUSE CLI and macOS 26 FSKit. Windows WinFsp experimental.
+              Works on macOS, Linux, and Windows, plus a web API, TypeScript
+              SDK, and MCP server.
             </p>
           </div>
 

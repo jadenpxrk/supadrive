@@ -416,7 +416,7 @@ mkdir -p /mnt/agent-1/repo
   git init -b main
   git config user.name "Supadrive E2E"
   git config user.email "e2e@supadrive.test"
-  printf 'hello git on spacefs\n' > hello.txt
+  printf 'hello git on supadrive\n' > hello.txt
   git add .
   git commit -m "initial"
   git status --short

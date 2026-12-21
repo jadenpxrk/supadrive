@@ -1,37 +1,43 @@
 # Supadrive
 
-Supadrive is a shared POSIX filesystem backed by S3-compatible object storage (Cloudflare R2, Amazon S3).
+Turn cloud storage (Amazon S3 or Cloudflare R2) into a shared local folder for AI agents, teammates, and large files.
 
 ![Supadrive desktop app](.github/assets/app-preview.png)
 
-Files appear with their real sizes and take 0 bytes on disk until read or pinned. Clients fetch only the byte ranges an app reads, so large files open without a full download.
+Files show up with their real sizes and take 0 bytes on disk until an app reads or pins them. Supadrive fetches only the parts a program actually needs, so huge files and repos open right away without a full download.
 
-Platforms: macOS 26+ (Apple FSKit, mounted at `/Volumes/<space-name>`) and Linux (pure-Go read-write FUSE CLI). Windows (WinFsp), iOS, and Android remain experimental and in progress.
+Works on macOS, Linux, and Windows (verified in CI), plus a web API, TypeScript SDK, and MCP server for environments without local folders.
 
-## Capabilities
+## Two ways to run
 
-- On-demand byte-range streaming directly from S3-compatible object storage
-- HTTPS Files API for environments without FUSE
-- Scoped, expiring, revocable access keys per drive or branch
-- O(1) copy-on-write branching and landing with conflict checking
-- Fine-grained file version history and revert
-- Envelope encryption (managed local key or optional AWS KMS)
-- Team bring-your-own bucket configuration
-- Electron desktop app for spaces, branches, keys, versions, storage, and pinning
-- Benchmark harness in `runtime/cmd/supadrive-bench` and `runtime/bench/compile-bench.sh`
+- Team mode (Supadrive server + S3/R2): best when people and agents share folders at the same time. Gives you live updates across machines, file locks so writers do not step on each other, crash-safe saves, desktop apps, permissions, and an MCP server.
+- Direct bucket mode (`supadrive mount s3://my-bucket/folder /mnt/work`): connect straight to your own S3 or Cloudflare R2 bucket with no server or database to run. Built for fast, cheap cloud sandboxes.
+
+## What it can do
+
+- Open huge files with zero local disk used, and pin folders offline when needed
+- Give every AI agent its own isolated branch in milliseconds, check for conflicts, and merge results back
+- Keep per-file version history and roll back any file to an earlier version
+- Run real developer tools (`git`, compilers, editors) inside shared cloud folders
+- Share drives with scoped, expiring keys that disconnect active machines immediately when revoked, or share a live folder with a temporary token
+- Protect files with built-in encryption, key rotation, or end-to-end encryption where even the server cannot read file names or contents
+- Bring your own S3 or Cloudflare R2 bucket
+- Access the same files from the desktop app, terminal UI, CLI, web API, TypeScript SDK, or MCP server
 
 ## Repository
 
 | Path | What it is |
 |---|---|
-| `apps/desktop` | Electron desktop app |
-| `apps/macos` | Native macOS parts: FSKit extension, host app, Finder Sync |
-| `apps/api` | TypeScript API for accounts, workspaces, files, branches, keys, and storage config |
+| `apps/desktop` | Desktop app |
+| `apps/macos` | Native macOS Finder drive and extensions |
+| `apps/api` | Backend server (accounts, files API, MCP, branches, keys, encryption) |
 | `apps/landing` | Website at supadrive.app |
 | `apps/ios`, `apps/android` | Mobile clients (experimental) |
-| `runtime` | Go filesystem, sync, Linux FUSE CLI, storage, and benchmark code |
-| `packages` | Shared UI components and config |
-| `infra` | AWS CDK infrastructure |
+| `runtime` | Go filesystem engine, CLI, terminal UI, direct bucket engine, and benchmarks |
+| `packages/sdk` | TypeScript SDK |
+| `packages/ui` | Shared UI components |
+| `infra` | AWS CDK deployment stack |
+| `scripts/e2e` | Docker end-to-end test and benchmark suites |
 
 ## Development
 
@@ -44,6 +50,12 @@ pnpm --filter supadrive-desktop dev
 
 To run the API locally, copy `apps/api/.env.example` to `apps/api/.env` first.
 
+To connect a bucket directly as a local folder with no server or database:
+
+```sh
+go -C runtime run ./cmd/supadrive mount s3://my-bucket/my-folder /mnt/workspace
+```
+
 ## Checks
 
 ```sh
@@ -53,11 +65,14 @@ pnpm test
 go -C runtime test ./...
 ```
 
-Run benchmarks with:
+Run benchmarks and live Docker verification with:
 
 ```sh
 go -C runtime run ./cmd/supadrive-bench --dir /mnt/workspace --files 200 --threads 8 --size 4096
 ./runtime/bench/compile-bench.sh /mnt/workspace 20
+./scripts/e2e/run-linux-fuse-e2e.sh
+./scripts/e2e/run-scale-bench.sh
+./scripts/e2e/run-s3direct-e2e.sh
 ```
 
 Or run all repository checks at once with `./scripts/agent/verify --full`.

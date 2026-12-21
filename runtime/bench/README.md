@@ -1,6 +1,6 @@
 # Supadrive runtime benchmarks
 
-These benchmarks measure real filesystem performance on a target directory. Run them on a Linux host against both a local disk directory and a mounted Supadrive space for comparison.
+These benchmarks measure real filesystem performance on a target directory. Run them on a Linux host against a local disk directory, a control-plane Supadrive mount, or a direct-to-S3 mount (`--sync-mode memory` or `--sync-mode durable`) for comparison.
 
 ## Small-file throughput
 

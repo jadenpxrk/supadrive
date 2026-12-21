@@ -8,40 +8,43 @@ import { cn } from "@/lib/utils";
 
 type PreviewTab = "desktop" | "cli" | "api";
 
-const cliSnippet = `export SUPADRIVE_API_URL="https://api.supadrive.app"
-export SUPADRIVE_KEY="sk_sd_..."
+const cliSnippet = `# Share a drive across machines and agents
+export SUPADRIVE_API_URL="https://api.supadrive.app"
+export SUPADRIVE_KEY="sd_k_..."
 
 supadrive mount --key "$SUPADRIVE_KEY" /mnt/workspace
-
 supadrive branch create agent-1 --from main
 supadrive mount --branch agent-1 /mnt/agent-1
 supadrive branch land agent-1 --target main --strategy fail
 
+# Or connect an S3 / R2 bucket directly with no server
+supadrive mount s3://my-bucket/workspace /mnt/work
+
+# Restore an earlier version of any file
 supadrive versions /reports/summary.json
 supadrive revert --version 3 /reports/summary.json`;
 
-const apiSnippet = `curl -X PUT "https://api.supadrive.app/v1/files/content?path=/reports/summary.json" \\
+const apiSnippet = `# Read or write files over HTTP without attaching a local folder
+curl -X PUT "https://api.supadrive.app/v1/files/content?path=/reports/summary.json" \\
   -H "Authorization: Bearer $SUPADRIVE_KEY" \\
   -H "Content-Type: application/json" \\
   --data-binary @summary.json
-
-curl "https://api.supadrive.app/v1/files/versions?path=/reports/summary.json" \\
-  -H "Authorization: Bearer $SUPADRIVE_KEY"
 
 curl -X POST "https://api.supadrive.app/v1/branches" \\
   -H "Authorization: Bearer $SUPADRIVE_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"name":"agent-1","fromBranch":"main"}'
 
-curl -X POST "https://api.supadrive.app/v1/branches/agent-1/land" \\
+# Connect AI tools over MCP
+curl -X POST "https://api.supadrive.app/mcp" \\
   -H "Authorization: Bearer $SUPADRIVE_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"targetBranch":"main","strategy":"fail"}'`;
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`;
 
 const tabs: { id: PreviewTab; label: string; icon: typeof IconDeviceDesktop }[] = [
   { id: "desktop", label: "Desktop app", icon: IconDeviceDesktop },
-  { id: "cli", label: "Linux FUSE CLI", icon: IconTerminal2 },
-  { id: "api", label: "HTTPS Files API", icon: IconWorldWww },
+  { id: "cli", label: "CLI & Direct S3", icon: IconTerminal2 },
+  { id: "api", label: "Web API & MCP", icon: IconWorldWww },
 ];
 
 function CodePanel({ title, code }: { title: string; code: string }) {
@@ -119,19 +122,20 @@ export function HeroPreview() {
 
       {activeTab === "cli" && (
         <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-          <CodePanel title="terminal (linux fuse cli)" code={cliSnippet} />
+          <CodePanel title="terminal" code={cliSnippet} />
           <div className="border-border bg-muted/40 flex flex-col justify-between gap-4 rounded-lg border p-5 text-sm">
             <div className="flex flex-col gap-2">
-              <p className="text-foreground font-medium">Pure-Go POSIX mount</p>
+              <p className="text-foreground font-medium">Works anywhere</p>
               <p className="text-muted-foreground leading-relaxed">
-                Mounts any drive or branch inside Linux sandboxes and CI runners
-                using <code className="text-foreground font-mono text-xs">go-fuse/v2</code>{" "}
-                with no cgo dependency. Local writeback queues coalesce edits
-                before flushing to object storage.
+                Open shared drives as local folders on Linux and macOS, or
+                connect straight to an S3 or Cloudflare R2 bucket with no server
+                or database. Small files bundle together automatically so
+                uploads stay fast.
               </p>
             </div>
             <div className="border-border/70 text-muted-foreground border-t pt-4 text-xs leading-relaxed">
-              Commands: mount, unmount, status, branch, key, versions, revert.
+              Commands: mount, unmount, files, upload, branch, key, drive, host,
+              remote, versions, revert, status.
             </div>
           </div>
         </div>
@@ -139,20 +143,19 @@ export function HeroPreview() {
 
       {activeTab === "api" && (
         <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-          <CodePanel title="https files api (curl)" code={apiSnippet} />
+          <CodePanel title="http api & mcp" code={apiSnippet} />
           <div className="border-border bg-muted/40 flex flex-col justify-between gap-4 rounded-lg border p-5 text-sm">
             <div className="flex flex-col gap-2">
-              <p className="text-foreground font-medium">Works without FUSE</p>
+              <p className="text-foreground font-medium">Works over HTTP too</p>
               <p className="text-muted-foreground leading-relaxed">
-                For locked-down pods, serverless workers, and agent harnesses
-                without <code className="text-foreground font-mono text-xs">/dev/fuse</code>,
-                call the HTTPS Files API with the same scoped access key.
+                In containers or serverless functions without local folders,
+                read and write the exact same files with the HTTP API, the
+                TypeScript SDK, or the built-in MCP server.
               </p>
             </div>
             <div className="border-border/70 text-muted-foreground border-t pt-4 text-xs leading-relaxed">
-              Supports tree, stat, byte-range content reads, multipart upload
-              prepare/finalize, mkdir, symlink, rename, batch, versions, revert,
-              and branch landing.
+              Supports listing, partial reads and writes, batch edits, file
+              locks, live updates, branches, and version history.
             </div>
           </div>
         </div>

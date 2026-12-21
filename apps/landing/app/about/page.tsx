@@ -18,65 +18,65 @@ export const metadata: Metadata = {
 
 const layers = [
   {
-    name: "Control plane",
+    name: "Server and API",
     path: "apps/api",
-    stack: "TypeScript, Hono, Postgres",
+    stack: "TypeScript, Hono, PostgreSQL",
     summary:
-      "Serves the HTTPS Files API, branch and version endpoints, scoped access keys, short-lived storage grants, envelope encryption helpers, and BYO bucket configuration. Refcounted content-addressed blob metadata lives in Postgres.",
+      "Handles accounts, shared drives, live updates, file locks, branches, version history, scoped keys, encryption, and the built-in MCP server. Scales with connection pooling and read replicas.",
   },
   {
-    name: "Filesystem runtime",
+    name: "Filesystem and CLI",
     path: "runtime",
-    stack: "Go 1.25, go-fuse/v2, AWS SDK v2",
+    stack: "Go 1.25",
     summary:
-      "Implements the standalone pure-Go Linux FUSE CLI (mount, unmount, status, branch, key, versions, revert), the POSIX metadata/writeback caching engine with batched small-file uploads, direct S3-compatible transfers, and the supadrive-bench harness.",
+      "Powers local cloud folders on Linux and macOS, the command-line tool and terminal UI, direct S3/R2 connections with no server or database, small-file bundling, local caching, and benchmarks.",
   },
   {
-    name: "macOS native mount",
+    name: "macOS native integration",
     path: "apps/macos",
-    stack: "Apple FSKit (macOS 26+)",
+    stack: "macOS FSKit and local SMB",
     summary:
-      "Mounts filespaces natively at /Volumes/<filespace-name> so Finder and desktop apps open and stream cloud files with 0 bytes on disk until read or pinned.",
+      "Shows cloud drives right inside Finder at /Volumes/<drive-name> with zero local disk used until files are opened or pinned offline.",
   },
   {
-    name: "Desktop app",
-    path: "apps/desktop",
-    stack: "Electron, React, StyleX",
+    name: "Desktop app and SDK",
+    path: "apps/desktop, packages/sdk",
+    stack: "Electron, React, TypeScript",
     summary:
-      "Manages workspaces, filespaces, sign-in, offline pinning, uploads, search, and native folder connections using the shared @supadrive/ui design system.",
+      "Visual app for managing workspaces, drives, offline pinning, uploads, and search, plus a lightweight TypeScript SDK for reading and writing files from code.",
   },
 ];
 
 const platforms = [
   {
-    platform: "Linux FUSE CLI",
-    mechanism: "Pure-Go go-fuse/v2 (no cgo)",
+    platform: "Linux",
+    mechanism: "Standalone Go CLI and terminal UI",
     status: "Supported",
-    notes: "Headless servers, AI agent sandboxes, and CI runners. Full CLI for mounts, branches, keys, versions, and revert.",
+    notes: "Built for servers, cloud sandboxes, and CI runners. Works in team mode or directly against an S3/R2 bucket.",
   },
   {
-    platform: "macOS 26+",
-    mechanism: "Apple FSKit extension + Electron app",
+    platform: "macOS",
+    mechanism: "Desktop app, native Finder drive, and CLI",
     status: "Supported",
-    notes: "Native mount at /Volumes/<filespace-name> with on-demand streaming and offline pinning.",
+    notes: "Appears under /Volumes/<drive-name> with on-demand file streaming and offline pinning.",
   },
   {
-    platform: "HTTPS Files API",
-    mechanism: "REST over TLS with scoped bearer keys",
+    platform: "Web API, SDK, and MCP",
+    mechanism: "HTTP API, TypeScript SDK, and MCP server",
     status: "Supported",
-    notes: "Works in any environment without FUSE, including restricted pods and serverless workers.",
+    notes: "Read, write, branch, and manage files from containers, serverless workers, and AI tools without attaching a local folder.",
   },
   {
     platform: "Windows",
-    mechanism: "WinFsp via cgofuse",
-    status: "Experimental",
-    notes: "Runtime work is in progress and unverified for production use until validated on Windows hardware.",
+    mechanism: "Desktop app and Windows drive",
+    status: "CI verified",
+    notes: "Automated runtime tests, drive checks, desktop builds, and installer packaging run on Windows CI.",
   },
   {
     platform: "iOS / Android",
-    mechanism: "Mobile clients",
+    mechanism: "Mobile apps",
     status: "Experimental",
-    notes: "Not yet part of the verified release matrix.",
+    notes: "Early builds, not yet part of the main release matrix.",
   },
 ];
 
@@ -95,9 +95,8 @@ export default function AboutPage() {
                 Simple, inspectable infrastructure for cloud-backed filesystems.
               </h1>
               <p className="text-muted-foreground text-base leading-relaxed">
-                Supadrive separates metadata coordination from bulk file
-                transfers so object storage handles capacity and durability
-                while local clients deliver familiar POSIX semantics.
+                Supadrive keeps bulk file storage in S3 or Cloudflare R2 while
+                making drives feel like normal local folders on every machine.
               </p>
               <div className="flex flex-wrap gap-3 pt-1">
                 <Button asChild>

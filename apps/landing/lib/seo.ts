@@ -18,7 +18,7 @@ export function softwareApplicationJsonLd() {
     url: siteConfig.url,
     description: siteConfig.seo.description,
     applicationCategory: "DeveloperApplication",
-    operatingSystem: "macOS 26+, Linux",
+    operatingSystem: "macOS, Linux, Windows",
   };
 }
 

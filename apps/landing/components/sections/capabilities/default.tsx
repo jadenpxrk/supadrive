@@ -12,39 +12,39 @@ import { pageContainerClass } from "@/lib/layout";
 const capabilities = [
   {
     icon: IconCloudDownload,
-    title: "On-demand byte-range streaming",
+    title: "Open huge files with zero disk used",
     description:
-      "Mount terabyte-scale drives with 0 bytes on disk. Clients fetch only the byte ranges apps read directly from object storage, keeping local disk free.",
+      "Files appear with their real sizes right away. Supadrive downloads only the parts an app reads, and bundles small files together so cloud uploads stay fast.",
   },
   {
     icon: IconTerminal2,
-    title: "Linux FUSE and HTTPS Files API",
+    title: "Works on laptops, servers, and sandboxes",
     description:
-      "Mount with the pure-Go Linux FUSE CLI in sandboxes and CI runners. When FUSE is unavailable, call the HTTPS Files API with the same scoped key.",
+      "Open drives as normal folders on macOS, Linux, and Windows, or connect straight to an S3 or R2 bucket with no server. Also includes a web API, TypeScript SDK, and MCP server.",
   },
   {
     icon: IconGitBranch,
-    title: "O(1) copy-on-write branching",
+    title: "Instant branches for parallel agents",
     description:
-      "Fork isolated branches per agent over refcounted content-addressed blobs without copying data. Land results back with conflict checking.",
+      "Give every agent its own isolated copy of a drive in milliseconds without duplicating files. Preview conflicts and merge finished work back cleanly.",
   },
   {
     icon: IconHistory,
-    title: "Fine-grained versioning and revert",
+    title: "File history and quick rollback",
     description:
-      "Inspect per-file version history from the CLI or HTTP API and revert any path to an earlier version without restoring an entire volume.",
+      "Run git, compilers, and editors like a local disk, while keeping per-file version history so you can restore any file to an earlier version anytime.",
   },
   {
     icon: IconKey,
-    title: "Scoped access keys",
+    title: "Scoped keys and live sharing",
     description:
-      "Issue read-only or read-write keys scoped to a single drive or branch. Set expiration windows and revoke keys immediately when jobs finish.",
+      "Create read-only, read-write, or expiring keys locked to a folder or branch, revoke them to disconnect active machines right away, or share a live folder with a temporary token.",
   },
   {
     icon: IconLock,
-    title: "Envelope encryption and BYO buckets",
+    title: "Private encryption and your own bucket",
     description:
-      "Encrypt blobs with AES-256-GCM envelope encryption using a local master key or optional AWS KMS key wrapping. Bring your own S3 or Cloudflare R2 bucket.",
+      "Bring your own Amazon S3 or Cloudflare R2 bucket with built-in encryption, key rotation, or end-to-end encryption where even the server cannot read file names or contents.",
   },
 ];
 

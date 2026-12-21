@@ -32,8 +32,8 @@ export default function Footer() {
               {siteConfig.name}
             </Link>
             <p className="text-muted-foreground max-w-xs text-sm leading-relaxed">
-              Shared POSIX cloud filesystem backed by S3-compatible object
-              storage for Linux sandboxes and macOS.
+              Cloud storage as a shared local folder for macOS, Linux, Windows,
+              and AI agents.
             </p>
           </div>
 
@@ -97,8 +97,8 @@ export default function Footer() {
         </div>
 
         <div className="border-border/70 text-muted-foreground mt-10 flex flex-col justify-between gap-2 border-t pt-6 text-xs sm:flex-row">
-          <p>{siteConfig.name}. Open-source shared POSIX filesystem.</p>
-          <p>Linux FUSE CLI and macOS 26 FSKit. Windows WinFsp experimental.</p>
+          <p>{siteConfig.name}. Open-source cloud storage as a shared local folder.</p>
+          <p>Works on macOS, Linux, and Windows, plus a web API, SDK, and MCP server.</p>
         </div>
       </div>
     </footer>
